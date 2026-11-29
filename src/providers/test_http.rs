@@ -177,7 +177,8 @@ pub fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(3))
+        // Tests hold replies across real cache writes, so only a hang may end a request.
+        .timeout(crate::test_wait::HANG)
         .build()
         .unwrap()
 }
