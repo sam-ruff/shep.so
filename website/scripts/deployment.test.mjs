@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 
 const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
@@ -53,9 +56,12 @@ test('Docker context allows only the promotional and demo build inputs', () => {
     '!web/public/', '!web/public/**', '!web/src/', '!web/src/**', 'web/src/wasm/',
   ]);
   const docker = read('website/Dockerfile');
-  for (const stage of [/FROM rust:[\d.]+-slim-bookworm@sha256:[a-f0-9]{64} AS wasm/, /FROM node:24\.17\.0-alpine@sha256:[a-f0-9]{64} AS demo/, /FROM scratch AS demo-files/, /FROM node:24\.17\.0-alpine@sha256:[a-f0-9]{64} AS build/]) {
+  for (const stage of [/FROM rust:[\d.]+-slim-bookworm@sha256:[a-f0-9]{64} AS wasm/, /FROM node:24\.[\d.]+-alpine@sha256:[a-f0-9]{64} AS demo/, /FROM scratch AS demo-files/, /FROM node:24\.[\d.]+-alpine@sha256:[a-f0-9]{64} AS build/]) {
     assert.match(docker, stage);
   }
+  // Both image stages build with the Node release CI installs for the site build and tests.
+  const node = read('.github/workflows/website.yml').match(/node-version: '([\d.]+)'/)[1];
+  assert.deepEqual([...docker.matchAll(/FROM node:([\d.]+)-alpine@/g)].map((stage) => stage[1]), [node, node]);
   assert.match(docker, /--version 0\.2\.128 wasm-bindgen-cli/);
   assert.match(docker, /node scripts\/clients\/build_mail_content\.mjs/);
   assert.match(docker, /COPY --from=demo \/app\/web\/dist-preview \/app\/web\/dist-preview/);
@@ -68,4 +74,12 @@ test('CI builds the demo through the image stage and serves it with a trailing s
   const nginx = read('website/nginx.conf');
   assert.match(nginx, /location ~ \^\/demo\(\/app\)\?\$ \{\n\s+return 301 \$uri\/;/);
   assert.match(nginx, /absolute_redirect off;/);
+});
+
+test('the build type-checks with the pinned TypeScript compiler', () => {
+  // TypeScript 7 stopped exporting bin/tsc; build.mjs locates it from the package manifest.
+  assert.match(read('website/scripts/build.mjs'), /resolve\('typescript\/package\.json'\)/);
+  const tsc = join(dirname(createRequire(import.meta.url).resolve('typescript/package.json')), 'bin/tsc');
+  const pinned = JSON.parse(read('website/package.json')).devDependencies.typescript;
+  assert.equal(execFileSync(process.execPath, [tsc, '--version'], { encoding: 'utf8' }).trim(), `Version ${pinned}`);
 });
