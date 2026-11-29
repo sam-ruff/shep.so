@@ -205,6 +205,33 @@ fn settle(db: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Saved reason of a step whose connection never opened, from before
+/// `mail::Unreachable` kept such steps queued.
+const UNREACHABLE_REASON: &str = "Could not reach the mail server%";
+
+/// Requeues steps saved as unconfirmed only because their connection never
+/// opened. Nothing reached the server, so they run again; a group paused only
+/// by them resumes.
+pub(crate) fn requeue_unreachable(db: &Connection) -> Result<()> {
+    let jobs: Vec<String> = db
+        .prepare("SELECT DISTINCT job FROM group_items WHERE state IN ('uncertain','undo_uncertain') AND reason LIKE ?1")?
+        .query_map([UNREACHABLE_REASON], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    if jobs.is_empty() {
+        return Ok(());
+    }
+    let tx = db.unchecked_transaction()?;
+    tx.execute("DELETE FROM pending_moves WHERE id IN (SELECT mail FROM group_items WHERE state IN ('uncertain','undo_uncertain') AND reason LIKE ?1)",[UNREACHABLE_REASON])?;
+    tx.execute("UPDATE group_items SET state=CASE state WHEN 'uncertain' THEN 'pending' ELSE 'undoing' END,reason=NULL,attempt=NULL WHERE state IN ('uncertain','undo_uncertain') AND reason LIKE ?1",[UNREACHABLE_REASON])?;
+    for job in &jobs {
+        tx.execute("UPDATE group_jobs SET state=CASE WHEN undone IS NULL THEN 'running' ELSE 'undoing' END WHERE id=?1 AND state='paused' AND NOT EXISTS(SELECT 1 FROM group_items WHERE job=?1 AND state IN ('failed','uncertain','undo_failed','undo_uncertain'))",[job])?;
+        settle(&tx, job)?;
+        touch(&tx, job)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 /// Exclusive ownership at open proves no earlier process can still confirm a
 /// claimed step. Those steps become uncertain and pause their group; nothing
 /// is repeated. Interrupted staging and abandoned reviews are retired.
@@ -1187,6 +1214,12 @@ async fn step(
                 .and_then(Value::as_str)
                 .map(str::to_owned),
         ),
+        // No connection opened, so the step was never sent: requeue it.
+        Err(error) if shep_mail_core::providers::mail::unreachable(error) => (
+            if inverse { "undoing" } else { "pending" },
+            Some(format!("{error:#}")),
+            None,
+        ),
         Err(error) => {
             let text = error.to_string();
             let flags_rejected = error
@@ -1264,7 +1297,12 @@ async fn step(
         Ok(())
     })
     .await?;
+    let outcome = if matches!(state, "pending" | "undoing") {
+        "waiting"
+    } else {
+        state
+    };
     Ok(
-        json!({"stepped":true,"job":job,"position":position,"outcome":state,"reason":reason.or(warning),"mail":mail}),
+        json!({"stepped":true,"job":job,"position":position,"outcome":outcome,"reason":reason.or(warning),"mail":mail}),
     )
 }

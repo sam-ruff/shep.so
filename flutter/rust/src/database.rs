@@ -241,6 +241,8 @@ impl Database {
             )?;
             crate::calendar::connections::restart(&writer)?;
             crate::groups::restart(&writer)?;
+            crate::operations::requeue_unreachable(&writer)?;
+            crate::groups::requeue_unreachable(&writer)?;
             let reader = || -> Result<Arc<Mutex<Connection>>> {
                 let connection =
                     Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;

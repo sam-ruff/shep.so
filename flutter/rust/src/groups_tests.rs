@@ -113,9 +113,20 @@ impl Scripted {
                 replies.remove(0)
             }
         };
-        next.map_err(|text| anyhow::anyhow!(text))
+        next.map_err(|text| {
+            if text == UNREACHABLE {
+                shep_mail_core::providers::mail::Unreachable(std::io::Error::other(
+                    "failed to lookup address information: No address associated with hostname",
+                ))
+                .into()
+            } else {
+                anyhow::anyhow!(text)
+            }
+        })
     }
 }
+/// Scripted reply for a connection that never opened.
+const UNREACHABLE: &str = "unreachable";
 #[async_trait::async_trait]
 impl shep_mail_core::providers::MailProvider for Scripted {
     async fn sync(
@@ -673,6 +684,95 @@ async fn provider_steps_need_credentials_pause_on_uncertainty_and_never_repeat()
             .starts_with("moved-")
     );
     assert_eq!(moved["receipt"]["dispatch"]["folder"], "INBOX");
+}
+
+#[tokio::test]
+async fn unreachable_steps_wait_without_pausing_or_needing_review() {
+    let (_dir, p) = profile().await;
+    seed(&p, 3).await;
+    make_imap(&p).await;
+    let provider = Scripted::new(vec![
+        Err(UNREACHABLE.into()),
+        Err(UNREACHABLE.into()),
+        Ok(Some("1".into())),
+    ]);
+    *p.operations.provider.lock().unwrap() = Some(provider.clone());
+    review(&p, "trash", json!({"kind":"delete"})).await;
+    approve(&p, "trash").await;
+    for _ in 0..2 {
+        let waiting = step(&p, Some("secret")).await;
+        assert_eq!(waiting["outcome"], "waiting", "{waiting}");
+        assert!(
+            waiting["reason"]
+                .as_str()
+                .unwrap()
+                .starts_with("Could not reach the mail server")
+        );
+        let running = job(&p, "trash").await;
+        assert_eq!(running["state"], "running", "{running}");
+        assert_eq!(running["counts"]["pending"], 3, "{running}");
+        for attention in ["failed", "uncertain"] {
+            assert!(
+                running["counts"][attention].as_i64().unwrap_or(0) == 0,
+                "{running}"
+            );
+        }
+    }
+    assert_eq!(
+        p.database
+            .read(|db| Ok(
+                db.query_row("SELECT COUNT(*) FROM pending_moves", [], |row| row
+                    .get::<_, i64>(0))?
+            ))
+            .await
+            .unwrap(),
+        0
+    );
+    // The approved projection stays painted while the steps wait.
+    assert_eq!(page(&p, "Inbox").await["total"], 0);
+    let rest = run_all(&p, Some("secret")).await;
+    assert_eq!(outcomes(&rest, "done"), 3);
+    assert_eq!(provider.moves.load(Ordering::SeqCst), 5);
+    let finished = job(&p, "trash").await;
+    assert_eq!(finished["state"], "finished");
+    assert_eq!(finished["counts"]["done"], 3);
+}
+
+#[tokio::test]
+async fn reopen_requeues_steps_saved_unconfirmed_only_because_the_server_was_unreachable() {
+    let (dir, p) = profile().await;
+    seed(&p, 2).await;
+    make_imap(&p).await;
+    // An untyped error with the old message is how earlier builds saved it.
+    let provider = Scripted::new(vec![Err("Could not reach the mail server".into())]);
+    *p.operations.provider.lock().unwrap() = Some(provider.clone());
+    review(&p, "trash", json!({"kind":"delete"})).await;
+    approve(&p, "trash").await;
+    assert_eq!(step(&p, Some("secret")).await["outcome"], "uncertain");
+    assert_eq!(job(&p, "trash").await["state"], "paused");
+    drop(p);
+    let p =
+        crate::api::MobileProfile::open(dir.path().join("mail.sqlite3").to_str().unwrap().into())
+            .await
+            .unwrap();
+    let resumed = job(&p, "trash").await;
+    assert_eq!(resumed["state"], "running", "{resumed}");
+    assert_eq!(resumed["counts"]["pending"], 2, "{resumed}");
+    assert_eq!(
+        p.database
+            .read(|db| Ok(
+                db.query_row("SELECT COUNT(*) FROM pending_moves", [], |row| row
+                    .get::<_, i64>(0))?
+            ))
+            .await
+            .unwrap(),
+        0
+    );
+    let provider = Scripted::new(vec![]);
+    *p.operations.provider.lock().unwrap() = Some(provider.clone());
+    let rest = run_all(&p, Some("secret")).await;
+    assert_eq!(outcomes(&rest, "done"), 2);
+    assert_eq!(job(&p, "trash").await["state"], "finished");
 }
 
 #[tokio::test]

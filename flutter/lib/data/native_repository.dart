@@ -867,6 +867,7 @@ class NativeRepository
       throw MailOperationFailure(
         message,
         committed: result['committed'] == true,
+        waiting: result['status'] == 'waiting',
       );
     }
     if (result['status'] == 'cancelled') {

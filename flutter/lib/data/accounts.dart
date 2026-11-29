@@ -169,9 +169,13 @@ class MailOperationFailure implements Exception {
     this.message, {
     this.committed = false,
     this.refreshFirst = false,
+    this.waiting = false,
   });
   final String message;
-  final bool committed, refreshFirst;
+
+  /// [waiting] means the change was saved but the server could not be
+  /// reached, so it was not sent and resumes when the connection returns.
+  final bool committed, refreshFirst, waiting;
   @override
   String toString() => message;
 }

@@ -25,10 +25,26 @@ class MailGroups {
     required this.repository,
     required this.changed,
     required this.refreshMail,
+    this.retryDelays = const [
+      Duration(seconds: 15),
+      Duration(seconds: 30),
+      Duration(minutes: 1),
+      Duration(minutes: 2),
+    ],
   });
   final GroupRepository repository;
   final void Function() changed;
   final Future<void> Function() refreshMail;
+
+  /// Backoff between attempts while the server cannot be reached; the last
+  /// delay repeats.
+  final List<Duration> retryDelays;
+
+  /// Why steps are waiting, while the server cannot be reached.
+  String? waiting;
+  bool _foreground = true;
+  int _waitingAttempts = 0, _lifecycle = 0;
+  Timer? _waitingRetry;
   List<GroupJob> jobs = [];
   List<GroupJob> activeJobs = [];
   List<GroupJob> observedJobs = [];
@@ -261,8 +277,32 @@ class MailGroups {
     }
   }
 
+  /// Leaving the foreground stops the step loop and its retries, because a
+  /// mobile system may cut a background app's network. Returning resumes
+  /// any waiting work at once.
+  void foreground(bool active) {
+    if (_foreground && !active) _lifecycle++;
+    _foreground = active;
+    _waitingRetry?.cancel();
+    _waitingRetry = null;
+    if (active && !_disposed) unawaited(pump());
+  }
+
+  void _waitForConnection(String reason) {
+    waiting = reason;
+    final delay =
+        retryDelays[_waitingAttempts.clamp(0, retryDelays.length - 1)];
+    _waitingAttempts++;
+    _waitingRetry?.cancel();
+    _waitingRetry = Timer(delay, () {
+      _waitingRetry = null;
+      if (_foreground && !_disposed) unawaited(pump());
+    });
+  }
+
   /// Executes owned steps until the journal is idle or paused. A second call
-  /// while running only asks the loop to continue.
+  /// while running only asks the loop to continue. A step whose server could
+  /// not be reached stays queued and the loop retries after a backoff.
   Future<void> pump() async {
     if (_disposed) return;
     if (running) {
@@ -271,20 +311,36 @@ class MailGroups {
     }
     running = true;
     error = null;
+    _waitingRetry?.cancel();
+    _waitingRetry = null;
+    final lifecycle = _lifecycle;
     changed();
     try {
       var steps = 0;
       do {
         _pumpAgain = false;
-        while (!_disposed) {
+        while (!_disposed && lifecycle == _lifecycle) {
           final reply = await repository.groupStep();
           if (_disposed) return;
-          if (reply['idle'] == true) break;
+          if (reply['idle'] == true) {
+            waiting = null;
+            _waitingAttempts = 0;
+            break;
+          }
           if (reply['requires_credentials'] != null) {
             throw StateError(
               'The account credential is unavailable. Reconnect it in Preferences and retry.',
             );
           }
+          if (reply['outcome'] == 'waiting') {
+            _waitForConnection(
+              reply['reason'] as String? ?? 'Could not reach the mail server',
+            );
+            _pumpAgain = false;
+            break;
+          }
+          waiting = null;
+          _waitingAttempts = 0;
           steps++;
           _requestRepaint();
           if (steps % 10 == 0) await refreshHistory();
@@ -572,6 +628,7 @@ class MailGroups {
     _disposed = true;
     _toast?.cancel();
     _repaint?.cancel();
+    _waitingRetry?.cancel();
     final id = !deciding && !_approvalUnknown ? review?.id ?? _cleanup : null;
     if (id != null) unawaited(_retire(id));
   }

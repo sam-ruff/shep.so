@@ -81,6 +81,11 @@ class Workspace extends ChangeNotifier {
   final Set<String> _resumingMailAccounts = {};
   final Set<String> _seenMailResumeAccounts = {};
   final Set<String> _blockedMailResumeAccounts = {};
+
+  /// Changes whose last resume failed for a reason other than the connection.
+  /// Automatic retries skip them so a lasting error is not raised again.
+  final Set<String> _stuckMailActivity = {};
+  bool _automaticMailResume = false;
   bool _mailResumeSweep = false, _mailResumePump = false;
   bool _mailResumeProgressed = false;
   int? _mailResumeAfterCreated;
@@ -402,6 +407,20 @@ class Workspace extends ChangeNotifier {
     _armSyncNotice();
     if (active) _changed();
     folderCreation?.foreground(active);
+    groups?.foreground(active);
+    if (active) _resumeWaitingMailActivity();
+  }
+
+  /// Retries saved changes that are waiting for the server to be reachable.
+  void _resumeWaitingMailActivity() {
+    if (_disposed || !_foreground || _mailResumeSweep) return;
+    if (!mailActivities.any(
+      (action) =>
+          action.status == 'waiting' && !_stuckMailActivity.contains(action.id),
+    )) {
+      return;
+    }
+    unawaited(refreshMailActivity(resume: true, automatic: true));
   }
 
   AccountRepository? get accountRepository =>
@@ -653,6 +672,7 @@ class Workspace extends ChangeNotifier {
         if (_foreground && !syncing && native.mailAccounts.isNotEmpty) {
           unawaited(refresh(automatic: true));
         }
+        _resumeWaitingMailActivity();
         if (_foreground && !savingPreferences && _unsavedPreferences.isEmpty) {
           unawaited(profileDiscovery?.syncTick(profileApplication));
         }
@@ -668,7 +688,10 @@ class Workspace extends ChangeNotifier {
     _changed();
   }
 
-  Future<void> refreshMailActivity({bool resume = false}) async {
+  Future<void> refreshMailActivity({
+    bool resume = false,
+    bool automatic = false,
+  }) async {
     final source = switch (repository) {
       MailActivityRepository value => value,
       _ => null,
@@ -678,7 +701,7 @@ class Workspace extends ChangeNotifier {
       mailActivities = await source.mailActions();
       _changed();
       if (resume) {
-        await _resumeQueuedMailActivity(source);
+        await _resumeQueuedMailActivity(source, automatic: automatic);
       }
     } catch (e) {
       error = 'Could not load mail activity. $e';
@@ -686,9 +709,15 @@ class Workspace extends ChangeNotifier {
     }
   }
 
-  Future<void> _resumeQueuedMailActivity(MailActivityRepository source) async {
-    if (_disposed) return;
+  Future<void> _resumeQueuedMailActivity(
+    MailActivityRepository source, {
+    bool automatic = false,
+  }) async {
+    // A mobile system may cut a background app's network, so saved changes
+    // dispatch only in the foreground.
+    if (_disposed || !_foreground) return;
     if (!_mailResumeSweep) {
+      _automaticMailResume = automatic;
       _mailResumeSweep = true;
       _mailResumeProgressed = false;
       _mailResumeAfterCreated = null;
@@ -745,6 +774,8 @@ class Workspace extends ChangeNotifier {
           _mailResumeAfterCreated = action.created;
           _mailResumeAfterId = action.id;
           if (_resumingMailActivity.contains(action.id) ||
+              (_automaticMailResume &&
+                  _stuckMailActivity.contains(action.id)) ||
               _resumingMailAccounts.contains(action.account) ||
               _seenMailResumeAccounts.contains(action.account) ||
               _blockedMailResumeAccounts.contains(action.account)) {
@@ -791,8 +822,15 @@ class Workspace extends ChangeNotifier {
     try {
       await source.resumeMailAction(action);
       _mailResumeProgressed = true;
+      _stuckMailActivity.remove(action.id);
     } catch (e) {
-      error = '$e';
+      // A waiting change is reported by the Activity notice, not as an error.
+      if (e is MailOperationFailure && e.waiting) {
+        _stuckMailActivity.remove(action.id);
+      } else {
+        error = '$e';
+        _stuckMailActivity.add(action.id);
+      }
       _blockedMailResumeAccounts.add(action.account);
     } finally {
       _resumingMailActivity.remove(action.id);
@@ -1464,8 +1502,9 @@ class Workspace extends ChangeNotifier {
       } catch (e) {
         target = _canonical(id);
         if (!_confirmed.containsKey(target)) return;
-        if (move != null && !move.undoRequested) moves.failed(move);
-        if (restoring != null) {
+        final waiting = e is MailOperationFailure && e.waiting;
+        if (move != null && !move.undoRequested && !waiting) moves.failed(move);
+        if (restoring != null && !waiting) {
           moves.failed(restoring);
           undoFailures.add(restoring);
         }
@@ -1475,6 +1514,12 @@ class Workspace extends ChangeNotifier {
           if (move != null) {
             move.committed = true;
             move.blocked = true;
+          }
+          if (waiting) {
+            // Saved and unsent: the Activity notice reports the wait and the
+            // change resumes when the connection returns.
+            unawaited(refreshMailActivity());
+            return;
           }
           error = e.message;
           if (restoring != null) _undoErrorOwner = restoring;

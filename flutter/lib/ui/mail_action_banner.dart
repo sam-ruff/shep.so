@@ -4,6 +4,12 @@ import 'controls.dart';
 import 'icons.dart';
 import 'theme.dart';
 
+/// Text of the single review notice for [count] changes, naming the first.
+String reviewSummary(int count, String? first) {
+  final detail = first ?? 'A mail change needs review.';
+  return count == 1 ? detail : '$count mail changes need review. $detail';
+}
+
 /// Shared by the inbox and pushed reader; errors remain separate from expiry.
 class MailActionBanner extends StatelessWidget {
   const MailActionBanner({super.key, required this.workspace});
@@ -107,7 +113,9 @@ class MailActionBanner extends StatelessWidget {
               ),
             ),
           ),
-        for (final action in workspace.mailActivityReview.take(3))
+        // One notice for every change needing review; each decision reveals
+        // the next.
+        for (final action in workspace.mailActivityReview.take(1))
           Semantics(
             liveRegion: true,
             child: Material(
@@ -118,7 +126,10 @@ class MailActionBanner extends StatelessWidget {
                   children: [
                     Expanded(
                       child: Text(
-                        action.error ?? 'A mail action needs review.',
+                        reviewSummary(
+                          workspace.mailActivityReview.length,
+                          action.error,
+                        ),
                         style: TextStyle(color: c.text),
                       ),
                     ),

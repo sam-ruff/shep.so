@@ -445,6 +445,49 @@ class HeldFairActivityRepository extends ActivityRepository {
   }
 }
 
+/// One saved change whose server cannot be reached until [reachable].
+class UnreachableActivityRepository extends ActivityRepository {
+  UnreachableActivityRepository() {
+    actions
+      ..clear()
+      ..add(
+        MailActivity({
+          'id': 'offline',
+          'mail': '1',
+          'account': 'fixture',
+          'created': 1,
+          'status': 'waiting',
+          'fields': {'folder': 'Trash'},
+          'error': 'Could not reach the mail server',
+        }),
+      );
+  }
+  bool reachable = false;
+  @override
+  Future<void> resumeMailAction(MailActivity action) async {
+    resumed.add(action.id);
+    if (!reachable) {
+      throw const MailOperationFailure(
+        'Could not reach the mail server: failed to lookup address information',
+        committed: true,
+        waiting: true,
+      );
+    }
+    actions.removeWhere((saved) => saved.id == action.id);
+  }
+}
+
+/// A waiting change whose resume fails for a lasting, non-connection reason.
+class StuckActivityRepository extends UnreachableActivityRepository {
+  @override
+  Future<void> resumeMailAction(MailActivity action) async {
+    resumed.add(action.id);
+    throw StateError(
+      'This message moved or is no longer cached. Refresh its folder.',
+    );
+  }
+}
+
 class DrainingActivityRepository extends ActivityRepository {
   DrainingActivityRepository() {
     actions
@@ -576,6 +619,88 @@ void main() {
     expect(repository.resumed, [
       for (var index = 0; index < 51; index++) 'same-$index',
     ]);
+  });
+  test(
+    'an unreachable server leaves the change waiting without an error and resumes in the foreground',
+    () async {
+      final repository = UnreachableActivityRepository();
+      final workspace = Workspace(repository, MemorySettings());
+      addTearDown(workspace.dispose);
+      await workspace.initialize();
+      await waitUntil(() => repository.resumed.isNotEmpty);
+      await tick();
+      expect(workspace.error, isNull);
+      expect(workspace.mailActivityReview, isEmpty);
+      expect(workspace.mailActivityPending.single.id, 'offline');
+
+      // Backgrounded work is never dispatched; returning resumes it.
+      workspace.setForeground(false);
+      repository.reachable = true;
+      await workspace.refreshMailActivity(resume: true);
+      expect(repository.resumed, ['offline']);
+      workspace.setForeground(true);
+      await waitUntil(() => repository.actions.isEmpty);
+      expect(repository.resumed, ['offline', 'offline']);
+      expect(workspace.error, isNull);
+    },
+  );
+  test(
+    'automatic retries skip a change whose resume failed for another reason',
+    () async {
+      final repository = StuckActivityRepository();
+      final workspace = Workspace(repository, MemorySettings());
+      addTearDown(workspace.dispose);
+      await workspace.initialize();
+      await waitUntil(() => repository.resumed.isNotEmpty);
+      await tick();
+      expect(workspace.error, contains('no longer cached'));
+      workspace.clearError();
+      workspace.setForeground(false);
+      workspace.setForeground(true);
+      await tick();
+      await tick();
+      expect(repository.resumed, ['offline']);
+      expect(workspace.error, isNull);
+    },
+  );
+  test('one review notice summarises every change needing review', () {
+    expect(reviewSummary(1, 'Check Archive.'), 'Check Archive.');
+    expect(
+      reviewSummary(2, 'Check Archive.'),
+      '2 mail changes need review. Check Archive.',
+    );
+    expect(reviewSummary(1, null), 'A mail change needs review.');
+  });
+  testWidgets('several changes needing review show one notice', (tester) async {
+    final repository = ActivityRepository();
+    repository.actions.add(
+      MailActivity({
+        'id': 'uncertain-two',
+        'mail': '3',
+        'account': 'fixture',
+        'created': 3,
+        'status': 'uncertain',
+        'fields': {'folder': 'Trash'},
+        'error': 'Check Trash before retrying.',
+      }),
+    );
+    final workspace = Workspace(repository, MemorySettings());
+    addTearDown(workspace.dispose);
+    await workspace.initialize();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ListenableBuilder(
+          listenable: workspace,
+          builder: (_, _) => MailActionBanner(workspace: workspace),
+        ),
+      ),
+    );
+    expect(workspace.mailActivityReview, hasLength(2));
+    expect(find.text('Review'), findsOneWidget);
+    expect(
+      find.text('2 mail changes need review. Check Archive before retrying.'),
+      findsOneWidget,
+    );
   });
   testWidgets('waiting activity exposes a working Cancel control', (
     tester,

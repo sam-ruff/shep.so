@@ -205,6 +205,25 @@ fn refusing_move_provider() -> Arc<MockReceiptProvider> {
     Arc::new(provider)
 }
 
+fn unreachable_error() -> anyhow::Error {
+    shep_mail_core::providers::mail::Unreachable(std::io::Error::other(
+        "failed to lookup address information: No address associated with hostname",
+    ))
+    .into()
+}
+
+fn unreachable_provider() -> Arc<MockReceiptProvider> {
+    let mut provider = MockReceiptProvider::new();
+    provider
+        .expect_move_mail()
+        .returning(|_, _, _, _| Err(unreachable_error()));
+    provider
+        .expect_set_flags()
+        .returning(|_, _, _, _| Err(unreachable_error()));
+    provider.expect_inspect_move().times(0);
+    Arc::new(provider)
+}
+
 fn refusing_flags_provider() -> Arc<MockReceiptProvider> {
     let mut provider = MockReceiptProvider::new();
     provider.expect_move_mail().times(0);
@@ -520,6 +539,43 @@ async fn interrupted_individual_action_requires_review_after_reopen() {
             .unwrap()
             .contains("Refresh")
     );
+}
+
+#[tokio::test]
+async fn reopen_requeues_only_changes_whose_connection_never_opened() {
+    let (dir, p) = profile().await;
+    seed(&p, 3).await;
+    p.database.write(|db| {
+        db.execute("INSERT INTO individual_mail_actions(id,mail,account,fields,status,created,error) VALUES('offline-move','fixture:INBOX:0','fixture','{\"folder\":\"Trash\"}','uncertain',1,'Could not reach the mail server: failed to lookup address information: No address associated with hostname')",[])?;
+        db.execute("INSERT INTO individual_mail_actions(id,mail,account,fields,status,created,error) VALUES('unknown-move','fixture:INBOX:1','fixture','{\"folder\":\"Trash\"}','uncertain',2,'The server did not confirm this change. Refresh its folders before another action.')",[])?;
+        db.execute("INSERT INTO pending_moves(id,destination) VALUES('fixture:INBOX:0','Trash'),('fixture:INBOX:1','Trash')",[])?;
+        Ok(())
+    }).await.unwrap();
+    drop(p);
+    let reopened = MobileProfile::open(dir.path().join("mail.sqlite3").to_str().unwrap().into())
+        .await
+        .unwrap();
+    reopened
+        .database
+        .read(|db| {
+            let status = |id: &str| -> rusqlite::Result<String> {
+                db.query_row(
+                    "SELECT status FROM individual_mail_actions WHERE id=?1",
+                    [id],
+                    |row| row.get(0),
+                )
+            };
+            assert_eq!(status("offline-move")?, "waiting");
+            assert_eq!(status("unknown-move")?, "uncertain");
+            let pending: Vec<String> = db
+                .prepare("SELECT id FROM pending_moves ORDER BY id")?
+                .query_map([], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            assert_eq!(pending, ["fixture:INBOX:1"]);
+            Ok(())
+        })
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -1762,6 +1818,83 @@ async fn typed_move_refusal_is_rejected_once_and_releases_pending_move() {
         .unwrap();
     let again: Value = serde_json::from_str(&p.request(action.to_string()).await.unwrap()).unwrap();
     assert_eq!(again["data"]["status"], "rejected");
+}
+
+#[tokio::test]
+async fn unreachable_server_leaves_individual_actions_waiting_and_resumable() {
+    let (_dir, p) = profile().await;
+    seed(&p, 2).await;
+    p.database
+        .write(|db| {
+            db.execute(
+                "UPDATE accounts SET settings=json_set(settings,'$.protocol','Imap')",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    *p.operations.provider.lock().unwrap() = Some(unreachable_provider());
+    let moving = json!({"op":"mutate","action_id":"offline-move","id":"fixture:INBOX:0","folder":"Trash","password":"secret"});
+    let flagging = json!({"op":"mutate","action_id":"offline-flags","id":"fixture:INBOX:1","unread":false,"password":"secret"});
+    for action in [&moving, &flagging] {
+        let reply: Value =
+            serde_json::from_str(&p.request(action.to_string()).await.unwrap()).unwrap();
+        assert_eq!(reply["data"]["status"], "waiting", "{reply}");
+        assert!(
+            reply["data"]["warning"]
+                .as_str()
+                .unwrap()
+                .starts_with("Could not reach the mail server")
+        );
+    }
+    p.database
+        .read(|db| {
+            let mut statuses = db.prepare(
+                "SELECT status FROM individual_mail_actions WHERE id IN ('offline-move','offline-flags') ORDER BY id",
+            )?;
+            let statuses: Vec<String> = statuses
+                .query_map([], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            assert_eq!(statuses, ["waiting", "waiting"]);
+            assert_eq!(
+                db.query_row("SELECT COUNT(*) FROM pending_moves", [], |row| row
+                    .get::<_, i64>(0))?,
+                0,
+                "a move that never connected leaves no unconfirmed move behind"
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let runnable = request(&p, json!({"op":"mail_actions","runnable":true})).await;
+    assert_eq!(
+        runnable["actions"].as_array().unwrap().len(),
+        2,
+        "{runnable}"
+    );
+    // Projection is kept, so the message still reads as moved while waiting.
+    assert_eq!(
+        request(&p, json!({"op":"page","folder":"Trash"})).await["total"],
+        1
+    );
+
+    *p.operations.provider.lock().unwrap() = Some(acknowledging_move_provider());
+    let resumed: Value =
+        serde_json::from_str(&p.request(moving.to_string()).await.unwrap()).unwrap();
+    assert!(resumed.get("error").is_none(), "{resumed}");
+    let actions = request(&p, json!({"op":"mail_actions"})).await;
+    let status = |id: &str| {
+        actions["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == id)
+            .unwrap()["status"]
+            .clone()
+    };
+    assert_eq!(status("offline-move"), "succeeded");
+    assert_eq!(status("offline-flags"), "waiting");
 }
 
 #[tokio::test]

@@ -55,12 +55,35 @@ pub fn provider(protocol: Protocol) -> Box<dyn MailProvider> {
 }
 pub type Tls = tokio_native_tls::TlsStream<TcpStream>;
 
+/// The TCP connection, including its name lookup, never opened, so no command
+/// reached the server. Work that failed this way was never dispatched.
+#[derive(Debug)]
+pub struct Unreachable(pub std::io::Error);
+impl std::fmt::Display for Unreachable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Could not reach the mail server")
+    }
+}
+impl std::error::Error for Unreachable {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+/// True when the provider was never contacted because no connection opened.
+pub fn unreachable(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.is::<Unreachable>())
+}
+
+async fn open(route: &gateway::Route, host: &str, port: u16) -> anyhow::Result<TcpStream> {
+    route
+        .connect(host, port)
+        .await
+        .map_err(|error| Unreachable(error).into())
+}
+
 async fn tls(host: &str, port: u16, route: &gateway::Route) -> anyhow::Result<Tls> {
     tokio::time::timeout(Duration::from_secs(20), async {
-        let tcp = route
-            .connect(host, port)
-            .await
-            .context("Could not reach the mail server")?;
+        let tcp = open(route, host, port).await?;
         let connector = route.connector()?;
         connector
             .connect(host, tcp)
@@ -104,7 +127,7 @@ async fn imap_routed(
     let client = if account.incoming_security == ConnectionSecurity::StartTls {
         let tcp = tokio::time::timeout(
             Duration::from_secs(20),
-            route.connect(&account.host, account.port),
+            open(route, &account.host, account.port),
         )
         .await??;
         let mut client = async_imap::Client::new(tcp);
@@ -156,7 +179,7 @@ async fn pop_routed(
     let mut connection = if account.incoming_security == ConnectionSecurity::StartTls {
         let tcp = tokio::time::timeout(
             Duration::from_secs(20),
-            route.connect(&account.host, account.port),
+            open(route, &account.host, account.port),
         )
         .await??;
         let mut plain = PopConnection(BufReader::new(tcp));
@@ -1307,6 +1330,46 @@ mod smtp_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn closed_port_account(port: u16, security: ConnectionSecurity) -> Account {
+        serde_json::from_value(serde_json::json!({"id":"fixture", "name":"Fixture", "email":"fixture@example.test", "protocol":Protocol::Imap, "host":"127.0.0.1", "port":port, "username":"fixture", "smtp_host":"127.0.0.1", "smtp_port":465, "incoming_security":security})).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_never_opens_is_unreachable_but_a_failed_handshake_is_not() {
+        let password = SecretString::from("fixture".to_owned());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        for security in [ConnectionSecurity::Tls, ConnectionSecurity::StartTls] {
+            let account = closed_port_account(port, security);
+            assert_eq!(account.incoming_security, security);
+            let error = imap(&account, &password).await.unwrap_err();
+            assert!(unreachable(&error), "{error:#}");
+            assert!(
+                format!("{error:#}").starts_with("Could not reach the mail server: "),
+                "{error:#}"
+            );
+            let error = pop(&account, &password).await.err().expect("closed port");
+            assert!(unreachable(&error), "{error:#}");
+        }
+
+        // The server answered, so a later failure says nothing about dispatch.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            drop(socket);
+        });
+        let error = imap(
+            &closed_port_account(port, ConnectionSecurity::Tls),
+            &password,
+        )
+        .await
+        .unwrap_err();
+        assert!(!unreachable(&error), "{error:#}");
+        server.await.unwrap();
+    }
 
     #[tokio::test]
     async fn transfer_cleanup_requires_store_and_expunge_acknowledgments() {

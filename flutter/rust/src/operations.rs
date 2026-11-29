@@ -1819,6 +1819,21 @@ fn action_source_matches(db: &Connection, message: &Mail, physical: &Value) -> R
     Ok(physical["folder"].as_str() == Some(message.folder.as_str())
         && physical["remote_id"].as_str() == Some(message.remote_id.as_str()))
 }
+/// Returns changes saved as Uncertain only because their connection never
+/// opened, from before `mail::Unreachable` kept them Waiting. Nothing reached
+/// the server, so they wait and resume with their projection.
+pub(crate) fn requeue_unreachable(db: &Connection) -> Result<()> {
+    const UNREACHABLE: &str = "Could not reach the mail server%";
+    let tx = db.unchecked_transaction()?;
+    tx.execute("DELETE FROM pending_moves WHERE id IN (SELECT mail FROM individual_mail_actions WHERE status='uncertain' AND error LIKE ?1 AND json_extract(COALESCE(accepted_fields,fields),'$.folder') IS NOT NULL)",[UNREACHABLE])?;
+    tx.execute(
+        "UPDATE individual_mail_actions SET status='waiting' WHERE status='uncertain' AND error LIKE ?1",
+        [UNREACHABLE],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 fn provider_definitely_refused(error: &anyhow::Error) -> bool {
     classify_move_failure(error) == MoveFailure::Refused
         || error
@@ -2039,7 +2054,11 @@ pub(crate) async fn mutate(profile: &MobileProfile, mutation: Mutation) -> Resul
         {
             ("rejected", Some(format!("{error:#}")))
         }
-        Err(error) if matches!(status_before_result.as_str(), "queued" | "waiting") => {
+        // No connection opened, so nothing was dispatched: wait and resume.
+        Err(error)
+            if matches!(status_before_result.as_str(), "queued" | "waiting")
+                || mail::unreachable(error) =>
+        {
             ("waiting", Some(format!("{error:#}")))
         }
         Err(error) => ("uncertain", Some(format!("{error:#}"))),
@@ -2463,7 +2482,9 @@ async fn network(profile: &MobileProfile, request: Request) -> Result<Value> {
                 match result {
                     Ok(remote_id) => remote_id,
                     Err(error) => {
-                        if provider_definitely_refused(&error) && folder.is_some() {
+                        if (provider_definitely_refused(&error) || mail::unreachable(&error))
+                            && folder.is_some()
+                        {
                             let identity = id.clone();
                             db.write(move |db| {
                                 db.execute("DELETE FROM pending_moves WHERE id=?1", [identity])?;

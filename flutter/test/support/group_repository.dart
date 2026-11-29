@@ -534,6 +534,21 @@ class PreviewGroupRepository implements GroupRepository {
     job.revision++;
     if (hold != null) await hold!.future;
     final injected = outcomes.remove(item.mail);
+    if (injected == 'waiting') {
+      // No connection opened: the step was never sent and stays queued.
+      item.state = inverse ? 'undoing' : 'pending';
+      item.reason =
+          'Could not reach the mail server: failed to lookup address information';
+      _settle(job);
+      return {
+        'stepped': true,
+        'job': job.id,
+        'position': item.position,
+        'outcome': 'waiting',
+        'reason': item.reason,
+        'mail': item.mail,
+      };
+    }
     if (injected == 'failed') {
       return finish(
         inverse ? 'undo_failed' : 'failed',

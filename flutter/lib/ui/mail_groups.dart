@@ -385,7 +385,11 @@ class GroupActionBanner extends StatelessWidget {
                   icon: const ShepIcon('clock', size: 18),
                 ),
               ],
-              child: Text(active.status),
+              child: Text(
+                groups.waiting == null
+                    ? active.status
+                    : '${active.status}, waiting for connection',
+              ),
             ),
           )
         else if (paused != null)

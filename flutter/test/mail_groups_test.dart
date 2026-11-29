@@ -14,8 +14,11 @@ Future<void> settled(bool Function() ready) async {
 }
 
 class Harness {
-  Harness({Duration stepDelay = Duration.zero, PreviewRepository? repository})
-    : repository = repository ?? bulkPreviewRepository(stepDelay: stepDelay) {
+  Harness({
+    Duration stepDelay = Duration.zero,
+    PreviewRepository? repository,
+    List<Duration> retryDelays = const [Duration(seconds: 15)],
+  }) : repository = repository ?? bulkPreviewRepository(stepDelay: stepDelay) {
     selection = MailSelection(
       repository: this.repository,
       scope: () => {'folder': folder},
@@ -26,6 +29,7 @@ class Harness {
       repository: this.repository,
       changed: () => changes++,
       refreshMail: () async => repaints++,
+      retryDelays: retryDelays,
     );
   }
   final PreviewRepository repository;
@@ -265,6 +269,48 @@ void main() {
     expect(job.count('cancelled'), 128);
     expect(h.inbox.length, 130);
     expect(job.status, 'Undone: 2 restored');
+  });
+
+  test(
+    'unreachable steps wait without review and resume after a backoff in the foreground',
+    () async {
+      final h = Harness(retryDelays: const [Duration(milliseconds: 40)]);
+      addTearDown(h.dispose);
+      h.repository.groupPreview.outcomes['bulk-003'] = 'waiting';
+      final review = await h.reviewAll(GroupAction.archive);
+      await h.groups.approve();
+      await h.finished();
+      var job = h.job(review.id);
+      expect(h.groups.waiting, startsWith('Could not reach the mail server'));
+      expect(job.paused, false, reason: 'an unsent step never pauses');
+      expect(job.attention, 0, reason: 'an unsent step needs no review');
+      expect(job.count('pending'), greaterThan(0));
+
+      // The retry does not dispatch while the app is in the background.
+      h.groups.foreground(false);
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(h.groups.running, false);
+      expect(h.job(review.id).finished, false);
+
+      h.groups.foreground(true);
+      await settled(() => !h.groups.running && h.job(review.id).finished);
+      await h.finished();
+      job = h.job(review.id);
+      expect(h.groups.waiting, isNull);
+      expect(job.attention, 0);
+      expect(job.count('done'), job.total);
+    },
+  );
+
+  test('a waiting group retries on its own after the backoff', () async {
+    final h = Harness(retryDelays: const [Duration(milliseconds: 40)]);
+    addTearDown(h.dispose);
+    h.repository.groupPreview.outcomes['bulk-003'] = 'waiting';
+    final review = await h.reviewAll(GroupAction.archive);
+    await h.groups.approve();
+    await settled(() => !h.groups.running && h.job(review.id).finished);
+    expect(h.groups.waiting, isNull);
+    expect(h.job(review.id).count('done'), h.job(review.id).total);
   });
 
   test(
