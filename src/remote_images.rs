@@ -214,8 +214,10 @@ pub async fn fetch(input: &str) -> anyhow::Result<Vec<u8>> {
 pub fn convert_to_webp(bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(2048);
-    limits.max_image_height = Some(2048);
+    // The allocation limit bounds memory; retina product photos often exceed
+    // 2,048 pixels on one side and are scaled down below.
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
     limits.max_alloc = Some(32 * 1024 * 1024);
     reader.limits(limits);
     let decoded = reader.decode()?;
@@ -239,5 +241,25 @@ mod tests {
         let converted = super::convert_to_webp(&bytes.into_inner()).unwrap();
         let decoded = image::load_from_memory(&converted).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (32, 16));
+    }
+
+    #[test]
+    fn webp_conversion_scales_tall_photos_instead_of_rejecting_them() {
+        let image = image::DynamicImage::new_rgb8(2000, 2500);
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image
+            .write_to(&mut bytes, image::ImageFormat::Jpeg)
+            .unwrap();
+        let converted = super::convert_to_webp(&bytes.into_inner()).unwrap();
+        let decoded = image::load_from_memory(&converted).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (819, 1024));
+    }
+
+    #[test]
+    fn webp_conversion_still_refuses_images_over_the_allocation_limit() {
+        let image = image::DynamicImage::new_rgb8(8000, 8000);
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        assert!(super::convert_to_webp(&bytes.into_inner()).is_err());
     }
 }

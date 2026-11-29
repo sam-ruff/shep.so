@@ -201,13 +201,26 @@ litehtml::pixel_t litehtml::render_item_table::_render(pixel_t x, pixel_t y, con
     pixel_t min_table_width = 0;
     pixel_t max_table_width = 0;
 
-    if (self_size.width.type == containing_block_context::cbc_value_type_absolute)
+    if (src_el()->css().get_table_layout() == table_layout_fixed && self_size.width.type != containing_block_context::cbc_value_type_auto)
+    {
+        table_width = m_grid->calc_fixed_table_width(self_size.render_width - table_width_spacing);
+        min_table_width = max_table_width = table_width;
+    }
+    else if (self_size.width.type == containing_block_context::cbc_value_type_absolute)
     {
         table_width = m_grid->calc_table_width(self_size.render_width - table_width_spacing, false, min_table_width, max_table_width);
     }
     else
     {
-        table_width = m_grid->calc_table_width(self_size.render_width - table_width_spacing, self_size.width.type == containing_block_context::cbc_value_type_auto, min_table_width, max_table_width);
+        const pixel_t available = self_size.render_width - table_width_spacing;
+        const bool is_auto = self_size.width.type == containing_block_context::cbc_value_type_auto;
+        table_width = m_grid->calc_table_width(available, is_auto, min_table_width, max_table_width);
+        // A fixed cell width is preferred, not a minimum: like browsers, when the
+        // table cannot fit, those columns may shrink toward their content.
+        if (table_width > available && remeasure_fixed_columns(self_size, fmt_ctx))
+        {
+            table_width = m_grid->calc_table_width(available, is_auto, min_table_width, max_table_width);
+        }
     }
 
     min_table_width += table_width_spacing;
@@ -431,6 +444,37 @@ litehtml::pixel_t litehtml::render_item_table::_render(pixel_t x, pixel_t y, con
     m_layout_return = (self_size.width.type != containing_block_context::cbc_value_type_absolute
         ? std::min(table_width, max_table_width) : table_width) + content_offset_width();
     return m_layout_return;
+}
+
+// Lowers the minimum of each fixed-width column to its content's minimum width.
+// Returns whether any column minimum changed.
+bool litehtml::render_item_table::remeasure_fixed_columns(const containing_block_context& self_size, formatting_context* fmt_ctx)
+{
+    bool changed = false;
+    for (int col = 0; col < m_grid->cols_count(); col++)
+    {
+        const css_length& css_width = m_grid->column(col).css_width;
+        if (css_width.is_predefined() || css_width.units() == css_units_percentage)
+        {
+            continue;
+        }
+        pixel_t column_min = 0;
+        for (int row = 0; row < m_grid->rows_count(); row++)
+        {
+            table_cell* cell = m_grid->cell(col, row);
+            if (cell && cell->el && cell->colspan <= 1)
+            {
+                cell->min_width = cell->el->render(0, 0, self_size.new_width(cell->el->content_offset_width()), fmt_ctx);
+                column_min = std::max(column_min, cell->min_width);
+            }
+        }
+        if (column_min < m_grid->column(col).min_width)
+        {
+            m_grid->column(col).min_width = column_min;
+            changed = true;
+        }
+    }
+    return changed;
 }
 
 std::shared_ptr<litehtml::render_item> litehtml::render_item_table::init()

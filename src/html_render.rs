@@ -246,6 +246,22 @@ fn worker(
         }
     }
 }
+/// The message source behind the reader's default stylesheet.
+fn document_source(body: &HtmlBody, font_size: u16) -> String {
+    let font_size = font_size.clamp(11, 26);
+    // Authored layouts keep their image sizes: a default max-width makes every
+    // image compressible, so table cells measure them at zero width.
+    let reading = if body.reading_column {
+        "body{box-sizing:border-box;max-width:48em;margin:0 auto;padding:16px 20px}img{max-width:100%}"
+    } else {
+        ""
+    };
+    format!(
+        "<style>body{{font-family:sans-serif;font-size:{font_size}px;line-height:1.5;color:#18181b;background:#fff;margin:0}}{reading}</style>{}",
+        body.source.replace('\0', "\u{fffd}")
+    )
+}
+
 fn document(
     generation: u64,
     source: Source,
@@ -266,16 +282,7 @@ fn document(
     } = source;
     let surface = container::Surface::new(viewport.width, viewport.height, viewport.scale, fonts);
     let mut container = surface.clone();
-    let font_size = font_size.clamp(11, 26);
-    let reading = if body.reading_column {
-        "body{box-sizing:border-box;max-width:48em;margin:0 auto;padding:16px 20px}"
-    } else {
-        ""
-    };
-    let source = format!(
-        "<style>body{{font-family:sans-serif;font-size:{font_size}px;line-height:1.5;color:#18181b;background:#fff;margin:0}}img{{max-width:100%}}{reading}</style>{}",
-        body.source.replace('\0', "\u{fffd}")
-    );
+    let source = document_source(&body, font_size);
     let quotes =
         hide_quotes.then_some("blockquote,.gmail_quote,.yahoo_quoted{display:none!important}");
     for (cid, bytes) in &body.inline {

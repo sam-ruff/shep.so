@@ -317,6 +317,41 @@ litehtml::pixel_t litehtml::table_grid::calc_table_width(pixel_t block_width, bo
 		cur_width += m_columns[col].width;
 	}
 
+	// As in browsers, percentage columns widen an auto table's maximum so each
+	// gets its share: a column of 100% beside other content fills the space.
+	if(is_auto)
+	{
+		float percent = 0;
+		pixel_t other_max = 0;
+		pixel_t needed = 0;
+		for(int col = 0; col < m_cols_count; col++)
+		{
+			if(!m_columns[col].css_width.is_predefined() && m_columns[col].css_width.units() == css_units_percentage)
+			{
+				const float val = m_columns[col].css_width.val();
+				percent += val;
+				if(val > 0)
+				{
+					needed = std::max(needed, m_columns[col].max_width * 100 / val);
+				}
+			} else
+			{
+				other_max += m_columns[col].max_width;
+			}
+		}
+		if(percent > 0)
+		{
+			if(percent < 100)
+			{
+				needed = std::max(needed, other_max * 100 / (100 - percent));
+			} else if(other_max > 0)
+			{
+				needed = std::max(needed, block_width);
+			}
+			max_table_width = std::max(max_table_width, std::min(needed, std::max(block_width, max_table_width)));
+		}
+	}
+
 	if(cur_width == block_width)
 	{
 		return cur_width;
@@ -404,6 +439,95 @@ litehtml::pixel_t litehtml::table_grid::calc_table_width(pixel_t block_width, bo
 				}
 			}
 		}
+		// Then columns with a fixed width shrink proportionally toward their content minimum.
+		if(cur_width > block_width)
+		{
+			const auto is_fixed = [this](int col) {
+				return !m_columns[col].css_width.is_predefined() && m_columns[col].css_width.units() != css_units_percentage;
+			};
+			pixel_t shrinkable = 0;
+			for(int col = 0; col < m_cols_count; col++)
+			{
+				if(is_fixed(col))
+				{
+					shrinkable += std::max(pixel_t(0), m_columns[col].width - m_columns[col].min_width);
+				}
+			}
+			if(shrinkable > 0)
+			{
+				const pixel_t ratio = std::min(pixel_t(1), (cur_width - block_width) / shrinkable);
+				cur_width = 0;
+				for(int col = 0; col < m_cols_count; col++)
+				{
+					if(is_fixed(col) && m_columns[col].width > m_columns[col].min_width)
+					{
+						m_columns[col].width -= (m_columns[col].width - m_columns[col].min_width) * ratio;
+					}
+					cur_width += m_columns[col].width;
+				}
+			}
+		}
+	}
+	return cur_width;
+}
+
+// CSS 2.1 17.5.2.1: column widths come from the specified widths alone and
+// cell content never widens a column. Unspecified columns share what remains.
+// Column widths are those the grid collected from its cells.
+litehtml::pixel_t litehtml::table_grid::calc_fixed_table_width(pixel_t block_width)
+{
+	pixel_t absolute = 0;
+	pixel_t percent = 0;
+	int unspecified = 0;
+	for(int col = 0; col < m_cols_count; col++)
+	{
+		if(m_columns[col].css_width.is_predefined())
+		{
+			unspecified++;
+			continue;
+		}
+		m_columns[col].width = std::max(pixel_t(0), m_columns[col].css_width.calc_percent(block_width));
+		if(m_columns[col].css_width.units() == css_units_percentage)
+		{
+			percent += m_columns[col].width;
+		} else
+		{
+			absolute += m_columns[col].width;
+		}
+	}
+	// Fixed widths take priority; percentages shrink to the space left, as in browsers.
+	const pixel_t room = std::max(pixel_t(0), block_width - absolute);
+	if(percent > room)
+	{
+		for(int col = 0; col < m_cols_count; col++)
+		{
+			if(!m_columns[col].css_width.is_predefined() && m_columns[col].css_width.units() == css_units_percentage)
+			{
+				m_columns[col].width *= room / percent;
+			}
+		}
+		percent = room;
+	}
+	const pixel_t specified = absolute + percent;
+	const pixel_t remaining = std::max(pixel_t(0), block_width - specified);
+	pixel_t cur_width = 0;
+	for(int col = 0; col < m_cols_count; col++)
+	{
+		if(m_columns[col].css_width.is_predefined())
+		{
+			m_columns[col].width = remaining / unspecified;
+		}
+		cur_width += m_columns[col].width;
+	}
+	// A table wider than its columns spreads the extra over all of them.
+	if(m_cols_count > 0 && cur_width < block_width)
+	{
+		const pixel_t extra = block_width - cur_width;
+		for(int col = 0; col < m_cols_count; col++)
+		{
+			m_columns[col].width += cur_width > 0 ? extra * m_columns[col].width / cur_width : extra / m_cols_count;
+		}
+		cur_width = block_width;
 	}
 	return cur_width;
 }

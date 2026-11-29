@@ -1372,6 +1372,12 @@ litehtml::containing_block_context litehtml::render_item::calculate_containing_b
 					}
 				}
 			}
+			// CSS 2.1 10.5: a percentage of a content-sized containing block is auto.
+			if(height && height->units() == css_units_percentage && cb_context.height.type == containing_block_context::cbc_value_type_auto &&
+				src_el()->css().get_position() != element_position_absolute && src_el()->css().get_position() != element_position_fixed)
+			{
+				height = nullptr;
+			}
 			if(height)
 			{
 				calc_cb_length(*height, cb_context.height, ret.height);
@@ -1391,8 +1397,17 @@ litehtml::containing_block_context litehtml::render_item::calculate_containing_b
 	calc_cb_length(src_el()->css().get_min_width(), cb_context.width, ret.min_width);
 	calc_cb_length(src_el()->css().get_max_width(), cb_context.width, ret.max_width);
 
-	calc_cb_length(src_el()->css().get_min_height(), cb_context.height, ret.min_height);
-	calc_cb_length(src_el()->css().get_max_height(), cb_context.height, ret.max_height);
+	// Percentages of an auto containing block height do not constrain (CSS 2.1 10.7).
+	const bool auto_cb_height = cb_context.height.type == containing_block_context::cbc_value_type_auto &&
+		src_el()->css().get_position() != element_position_absolute && src_el()->css().get_position() != element_position_fixed;
+	if(!(auto_cb_height && src_el()->css().get_min_height().units() == css_units_percentage))
+	{
+		calc_cb_length(src_el()->css().get_min_height(), cb_context.height, ret.min_height);
+	}
+	if(!(auto_cb_height && src_el()->css().get_max_height().units() == css_units_percentage))
+	{
+		calc_cb_length(src_el()->css().get_max_height(), cb_context.height, ret.max_height);
+	}
 
 	// Fix box sizing
 	if(ret.width.type != containing_block_context::cbc_value_type_auto)

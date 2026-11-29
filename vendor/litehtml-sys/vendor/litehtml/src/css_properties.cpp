@@ -203,6 +203,7 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr& 
 	doc->cvt_units( m_css_borders.radius.bottom_right_y,		m_font_metrics, 0);
 
 	m_border_collapse = (border_collapse) el->get_property<int>(_border_collapse_, true, border_collapse_separate, offset(m_border_collapse));
+	m_table_layout = (table_layout) el->get_property<int>(_table_layout_, false, table_layout_auto, offset(m_table_layout));
 
 	m_css_border_spacing_x = el->get_property<css_length>(__litehtml_border_spacing_x_, true, 0, offset(m_css_border_spacing_x));
 	m_css_border_spacing_y = el->get_property<css_length>(__litehtml_border_spacing_y_, true, 0, offset(m_css_border_spacing_y));

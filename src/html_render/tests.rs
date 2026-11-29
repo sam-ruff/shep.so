@@ -901,7 +901,102 @@ fn profile_cached_html_read_only() {
     }
 }
 
+/// Local-only diagnostic: renders one message file to a full-length PNG for
+/// comparison with a browser. `SHEP_RENDER_IMAGES` optionally names a folder
+/// whose `manifest.json` maps remote image URLs to already downloaded files.
+/// Writes only `SHEP_RENDER_OUT` and its `.images.json` list of image URLs.
+#[test]
+#[ignore = "Requires SHEP_RENDER_EML and SHEP_RENDER_OUT; reads and writes only those paths"]
+fn render_message_file_to_png() {
+    let _mode = litehtml_sys::table_layout_test::Mode::new(
+        std::env::var_os("SHEP_RENDER_UNCACHED").is_none(),
+    );
+    let eml = std::env::var("SHEP_RENDER_EML").expect("Set SHEP_RENDER_EML");
+    let out = std::env::var("SHEP_RENDER_OUT").expect("Set SHEP_RENDER_OUT");
+    let width = std::env::var("SHEP_RENDER_WIDTH")
+        .ok()
+        .and_then(|w| w.parse().ok())
+        .unwrap_or(760);
+    let bytes = std::fs::read(eml).unwrap();
+    let parsed = shep_mail_core::mime::parse(&bytes).unwrap();
+    let content = crate::email_content::extract(&parsed).unwrap();
+    let body = Arc::new(content.html.expect("The message has no HTML part"));
+    let urls: Vec<_> = body.remote_images.iter().map(|i| i.url.clone()).collect();
+    std::fs::write(
+        format!("{out}.images.json"),
+        serde_json::to_vec_pretty(&urls).unwrap(),
+    )
+    .unwrap();
+    let mut images = vec![];
+    if let Ok(folder) = std::env::var("SHEP_RENDER_IMAGES") {
+        let folder = std::path::Path::new(&folder);
+        let manifest: HashMap<String, String> =
+            serde_json::from_slice(&std::fs::read(folder.join("manifest.json")).unwrap()).unwrap();
+        for (url, file) in manifest {
+            let Ok(raw) = std::fs::read(folder.join(file)) else {
+                continue;
+            };
+            if let Ok(webp) = crate::remote_images::convert_to_webp(&raw) {
+                images.push((url, Arc::<[u8]>::from(webp)));
+            }
+        }
+    }
+    let fonts = fonts();
+    let render = |height: u32| {
+        let (tx, mut input) = commands::channel(1);
+        let (mut output, mut frames) = mpsc::channel(1);
+        tx.try_send(Input::Clear).unwrap();
+        document(
+            0,
+            Source {
+                body: body.clone(),
+                font_size: 14,
+                hide_quotes: true,
+                images: images.clone(),
+            },
+            Viewport {
+                width,
+                height,
+                scale: 1.,
+            },
+            fonts.clone(),
+            None,
+            &mut input,
+            &mut output,
+        )
+        .unwrap();
+        drop(output);
+        let Some(Event::Frame(frame)) = futures::executor::block_on(frames.next()) else {
+            panic!("No frame")
+        };
+        frame
+    };
+    let first = render(700);
+    let height = (first.content_height.ceil() as u32).clamp(1, 16_777_216 / width);
+    let frame = render(height);
+    let surround = frame.background.unwrap_or([255; 4]);
+    let mut pixels = frame.pixels.to_vec();
+    for p in pixels.as_chunks_mut::<4>().0 {
+        let alpha = u16::from(p[3]);
+        for i in 0..3 {
+            p[i] = ((u16::from(p[i]) * alpha + u16::from(surround[i]) * (255 - alpha)) / 255) as u8;
+        }
+        p[3] = 255;
+    }
+    image::RgbaImage::from_raw(frame.width, frame.height, pixels)
+        .unwrap()
+        .save(&out)
+        .unwrap();
+    println!(
+        "{}",
+        serde_json::json!({"width":frame.width,"height":frame.height,"content_width":frame.content_width,"content_height":frame.content_height,"reading_column":body.reading_column,"images":images.len()})
+    );
+}
+
 use crate::complex_html_fixture as complex_fixture;
 
 #[path = "table_tests.rs"]
 mod table_tests;
+
+#[path = "layout_tests.rs"]
+mod layout_tests;
