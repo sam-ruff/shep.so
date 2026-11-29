@@ -87,6 +87,23 @@ class ReleasePackaging(unittest.TestCase):
                 else:
                     self.assertEqual(before, after)
 
+    def test_release_commit_includes_every_stamped_file(self):
+        config = json.loads((ROOT / ".releaserc.json").read_text())
+        git = next(plugin[1] for plugin in config["plugins"] if plugin[0] == "@semantic-release/git")
+        self.assertEqual(set(git["assets"]), {*release.VERSION_FILES, "CHANGELOG.md"})
+
+    def test_path_dependencies_on_shared_crates_carry_no_version_requirement(self):
+        shared = set(release.MANIFESTS.values()) - {"shep"}
+        for manifest in ROOT.glob("**/Cargo.toml"):
+            if "target" in manifest.parts or "node_modules" in manifest.parts:
+                continue
+            data = tomllib.loads(manifest.read_text())
+            tables = [data.get(key, {}) for key in ("dependencies", "dev-dependencies", "build-dependencies")]
+            for table in tables:
+                for name, spec in table.items():
+                    if name in shared and isinstance(spec, dict) and "path" in spec:
+                        self.assertNotIn("version", spec, f"{manifest}: {name}")
+
     def test_invalid_versions_or_incomplete_lock_never_partially_stamp(self):
         for version in ("01.2.3", "1.2", "1.2.3-", "1.2.3-01", "1.2.3+metadata", "1.2.3/../../x"):
             with self.subTest(version=version), self.assertRaises(ValueError):
