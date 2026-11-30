@@ -14,6 +14,7 @@ on:
       - "assets/shepherd-light.svg"
       - "docs/images/mail-light.webp"
       - "docs/images/calendar-dark.webp"
+      - "scripts/ci-apt-install.sh"
       - ".github/workflows/website.yml"
   workflow_dispatch:
   pull_request:
@@ -27,6 +28,7 @@ on:
       - "assets/shepherd-light.svg"
       - "docs/images/mail-light.webp"
       - "docs/images/calendar-dark.webp"
+      - "scripts/ci-apt-install.sh"
       - ".github/workflows/website.yml"
 
 permissions:
@@ -81,7 +83,7 @@ jobs:
       - name: Install test tooling
         run: |
           # The tests save review screenshots as WebP through Pillow; the pool image has no pip.
-          python3 -c 'import PIL' || { sudo apt-get -o DPkg::Lock::Timeout=300 update -q && sudo apt-get -o DPkg::Lock::Timeout=300 install -y -q --no-install-recommends python3-pil; }
+          python3 -c 'import PIL' || bash scripts/ci-apt-install.sh python3-pil
           npx playwright install --with-deps chromium
 
       - name: Playwright (Chromium)

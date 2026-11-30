@@ -7,12 +7,14 @@ on:
       - "docs/**"
       - "zensical.toml"
       - "requirements-docs.txt"
+      - "scripts/ci-apt-install.sh"
       - ".github/workflows/docs.yml"
   pull_request:
     paths:
       - "docs/**"
       - "zensical.toml"
       - "requirements-docs.txt"
+      - "scripts/ci-apt-install.sh"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
 
@@ -32,10 +34,9 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install documentation tools
         run: |
-          # unattended-upgrades holds the dpkg lock on the pool; only apt when venv is missing, and wait for the lock.
+          # Only use apt when venv is missing; the script waits for the pool's apt locks.
           if ! python3 -c "import ensurepip" 2>/dev/null; then
-            sudo apt-get -o DPkg::Lock::Timeout=300 update -q
-            sudo apt-get -o DPkg::Lock::Timeout=300 install -y -q --no-install-recommends python3-venv
+            bash scripts/ci-apt-install.sh python3-venv
           fi
           python3 -m venv artifacts/docs-tools
           artifacts/docs-tools/bin/python -m pip install -r requirements-docs.txt
