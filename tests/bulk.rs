@@ -493,6 +493,145 @@ async fn frozen_review_rejects_replacement_but_follows_acknowledged_relocation()
 }
 
 #[tokio::test]
+async fn step_returned_before_the_server_keeps_its_change_visible_and_runs_again()
+-> anyhow::Result<()> {
+    let store = Store::memory()?;
+    seed(&store, 1).await;
+    let source = store.query(MailQuery::default()).await?.rows[0].clone();
+    store
+        .start_individual_mail_action("archive".into(), source.clone(), moved("Archive"))
+        .await?;
+    let item = store
+        .claim_bulk_item("archive".into())
+        .await?
+        .expect("move");
+    let job = store
+        .return_bulk_item(item.clone(), "Waiting for the system keychain".into())
+        .await?;
+    assert_eq!((job.remaining, job.failed, job.uncertain), (1, 0, 0));
+    let archive = store
+        .query(MailQuery {
+            folder: "Archive".into(),
+            ..Default::default()
+        })
+        .await?;
+    assert!(archive.rows.iter().any(|m| m.id == source.id));
+    assert!(
+        store.return_bulk_item(item, "Again".into()).await.is_err(),
+        "Only the running step can be returned"
+    );
+    assert!(store.claim_bulk_item("archive".into()).await?.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn saved_keychain_failure_is_released_on_reopen_so_later_changes_run() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("mail.sqlite");
+    let store = wait::reopen(|| Store::open(&path));
+    seed(&store, 2).await;
+    let rows = store.query(MailQuery::default()).await?.rows;
+    let (keychain, other) = (rows[0].clone(), rows[1].clone());
+    for (job, mail) in [("keychain", &keychain), ("timeout", &other)] {
+        store
+            .start_individual_mail_action(job.into(), mail.clone(), moved("Archive"))
+            .await?;
+    }
+    for (job, error) in [
+        (
+            "keychain",
+            "Platform secure storage failure: DBus error: Did not receive a reply.",
+        ),
+        ("timeout", "The server acknowledgment timed out."),
+    ] {
+        let item = store.claim_bulk_item(job.into()).await?.expect("claimed");
+        store
+            .finish_bulk_item(item, Err((error.into(), true)))
+            .await?;
+    }
+    for (job, mail) in [("later", &keychain), ("blocked", &other)] {
+        store
+            .start_individual_mail_action(job.into(), mail.clone(), moved("Trash"))
+            .await?;
+        assert!(store.claim_bulk_item(job.into()).await?.is_none());
+    }
+    drop(store);
+
+    let store = wait::reopen(|| Store::open(&path));
+    let released = store.bulk_job("keychain".into()).await?;
+    assert_eq!((released.uncertain, released.failed), (0, 0));
+    let retried = store
+        .claim_bulk_item("keychain".into())
+        .await?
+        .expect("The step that never reached the server runs again");
+    assert!(store.claim_bulk_item("later".into()).await?.is_none());
+    store
+        .finish_bulk_item(retried, Err(("Refused".into(), false)))
+        .await?;
+    assert!(
+        store.claim_bulk_item("later".into()).await?.is_some(),
+        "The later change runs once the earlier one finishes"
+    );
+    assert_eq!(store.bulk_job("timeout".into()).await?.uncertain, 1);
+    assert!(
+        store.claim_bulk_item("blocked".into()).await?.is_none(),
+        "A dispatched unconfirmed step still needs review"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn unconfirmed_move_shows_at_its_destination_including_after_an_older_build()
+-> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("mail.sqlite");
+    let store = wait::reopen(|| Store::open(&path));
+    seed(&store, 1).await;
+    let source = store.query(MailQuery::default()).await?.rows[0].clone();
+    store
+        .start_individual_mail_action("archive".into(), source.clone(), moved("Archive"))
+        .await?;
+    let item = store
+        .claim_bulk_item("archive".into())
+        .await?
+        .expect("move");
+    store
+        .finish_bulk_item(
+            item,
+            Err(("The server acknowledgment timed out.".into(), true)),
+        )
+        .await?;
+    let archive = MailQuery {
+        folder: "Archive".into(),
+        ..Default::default()
+    };
+    let inbox = MailQuery {
+        folder: "INBOX".into(),
+        ..Default::default()
+    };
+    let shown = |page: &MailPage| page.rows.iter().any(|m| m.id == source.id);
+    assert!(shown(&store.query(archive.clone()).await?));
+    assert!(!shown(&store.query(inbox.clone()).await?));
+    // Earlier builds blanked the projection of an unconfirmed step.
+    store
+        .run(|c| {
+            Ok(c.execute(
+                "UPDATE bulk_effects SET account=NULL,folder=NULL,unread=NULL,starred=NULL",
+                [],
+            )?)
+        })
+        .await?;
+    assert!(shown(&store.query(inbox.clone()).await?));
+    drop(store);
+
+    let store = wait::reopen(|| Store::open(&path));
+    assert!(shown(&store.query(archive).await?));
+    assert!(!shown(&store.query(inbox).await?));
+    assert_eq!(store.bulk_job("archive".into()).await?.uncertain, 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn queued_successor_uses_actual_acknowledged_move_identity_after_restart()
 -> anyhow::Result<()> {
     let directory = tempfile::tempdir()?;

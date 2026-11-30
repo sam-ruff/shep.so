@@ -270,6 +270,7 @@ impl Store {
         activity::schema(&tx)?;
         mail_lineage::schema(&tx)?;
         folder_modseqs::schema(&tx)?;
+        bulk::reconcile_unconfirmed_steps(&tx)?;
         tx.pragma_update(None, "user_version", DATABASE_VERSION)?;
         tx.commit()?;
         Ok(conn)

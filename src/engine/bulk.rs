@@ -48,7 +48,7 @@ impl Engine {
             .await;
     }
 
-    async fn execute_bulk_work(
+    pub(super) async fn execute_bulk_work(
         &self,
         id: String,
         position: Option<u64>,
@@ -205,17 +205,18 @@ impl Engine {
             }.await;
             let result = match preflight {
                 Err(error) => Err((format!("{error:#}"), false)),
-                Ok(()) => self
+                Ok(()) => match self
                     .perform_bulk_item(&job.action, &item, output.clone())
                     .await
-                    .or_else(|error| {
-                        if error.is::<crate::bulk::Superseded>() {
-                            Ok(Receipt::Superseded)
-                        } else {
-                            Err(error)
-                        }
-                    })
-                    .map_err(|error| item_failure(error, self.demo)),
+                {
+                    Ok(receipt) => Ok(receipt),
+                    Err(error) if error.is::<crate::bulk::Superseded>() => Ok(Receipt::Superseded),
+                    Err(error) if waits_for_credentials(&error, self.demo) => {
+                        self.wait_for_credentials(item, &error, output).await?;
+                        break;
+                    }
+                    Err(error) => Err(item_failure(error, self.demo)),
+                },
             };
             // Observe receipt persistence to completion. Never discard an
             // accepted server result under a generic provider-job timeout.
@@ -315,6 +316,37 @@ fn item_failure(error: anyhow::Error, demo: bool) -> (String, bool) {
     (format!("{error:#}"), uncertain)
 }
 
+/// How long a step waits after the keychain could not supply its password.
+/// Long enough that a locked keychain is not asked again every few seconds.
+const CREDENTIAL_RETRY_SECONDS: i64 = 60;
+
+/// Nothing reached the server without a password, so the step can wait and
+/// run again while its change stays visible.
+fn waits_for_credentials(error: &anyhow::Error, demo: bool) -> bool {
+    !demo && error.is::<crate::credentials::CredentialsUnavailable>()
+}
+
+impl Engine {
+    async fn wait_for_credentials(
+        &self,
+        item: Item,
+        error: &anyhow::Error,
+        output: &mut Output,
+    ) -> anyhow::Result<()> {
+        let message = format!(
+            "Waiting for the system keychain to supply this account's password. The change is kept and will be retried. {error:#}"
+        );
+        let id = item.job.clone();
+        let job = self.store.return_bulk_item(item, message.clone()).await?;
+        self.store
+            .delay_action_work(0, id, CREDENTIAL_RETRY_SECONDS)
+            .await?;
+        output.send(Event::BulkUpdate(Arc::new(job))).await?;
+        output.send(Event::BackgroundError(message)).await?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -323,6 +355,19 @@ mod tests {
             anyhow::Error::new(crate::mail_actions::FlagsRejected("STORE refused".into()))
                 .context("Saving selected flags");
         assert!(!super::item_failure(rejection, false).1);
+        let keychain = anyhow::Error::new(crate::credentials::CredentialsUnavailable(
+            "Platform secure storage failure".into(),
+        ))
+        .context("Opening the account");
+        assert!(
+            super::waits_for_credentials(&keychain, false),
+            "Nothing reaches the server without a password"
+        );
+        assert!(!super::waits_for_credentials(&keychain, true));
+        assert!(!super::waits_for_credentials(
+            &anyhow::anyhow!("STORE connection closed"),
+            false
+        ));
         for message in [
             "STORE connection closed",
             "Receipt cache write failed",

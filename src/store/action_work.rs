@@ -72,10 +72,29 @@ impl Store {
                 c.execute("DELETE FROM scratch.action_backoff WHERE domain=? AND id=? AND until<=unixepoch()",params![domain,id])?;
             } else {
                 c.execute("INSERT INTO scratch.action_backoff(domain,id,until) VALUES(?1,?2,unixepoch()+2)
-                    ON CONFLICT(domain,id) DO UPDATE SET until=excluded.until",params![domain,id])?;
+                    ON CONFLICT(domain,id) DO UPDATE SET until=max(until,excluded.until)",params![domain,id])?;
             }
             Ok(())
         }).await
+    }
+    /// Holds this work back for at least `seconds`, keeping any longer delay.
+    pub(crate) async fn delay_action_work(
+        &self,
+        domain: usize,
+        id: String,
+        seconds: i64,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(domain < 6, "Unknown action domain");
+        let domain = domain as i64;
+        self.run(move |c| {
+            c.execute(
+                "INSERT INTO scratch.action_backoff(domain,id,until) VALUES(?1,?2,unixepoch()+?3)
+                ON CONFLICT(domain,id) DO UPDATE SET until=max(until,excluded.until)",
+                params![domain, id, seconds],
+            )?;
+            Ok(())
+        })
+        .await
     }
 
     pub(crate) async fn expire_action_backoff(&self) -> anyhow::Result<bool> {

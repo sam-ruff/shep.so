@@ -47,7 +47,30 @@ pub async fn seed(store: &Store) -> anyhow::Result<()> {
         .map(|a| (a.id.clone(), connection_key(a)))
         .collect();
     let record = MoveRecord::new(original.summary.clone(), receipt);
+    // An individual move whose acknowledgement timed out: its group step and
+    // its move journal record are both unconfirmed.
+    let step = if mode == "group-unconfirmed" {
+        let job = "fixture-unconfirmed-move".to_owned();
+        let action = crate::bulk::Action::Move {
+            account: None,
+            folder: "Projects".into(),
+        };
+        store
+            .start_individual_mail_action(job.clone(), original.summary.clone(), action)
+            .await?;
+        store.claim_bulk_item(job).await?
+    } else {
+        None
+    };
     store.prepare_mail_move(record.clone()).await?;
+    if let Some(step) = step {
+        let error = "This move is unconfirmed. Your cached message is retained; Retry move will check its result. The server acknowledgment timed out.";
+        store.fail_mail_move(record, error.into()).await?;
+        store
+            .finish_bulk_item(step, Err((error.into(), true)))
+            .await?;
+        return Ok(());
+    }
     if mode == "kept-rediscovered" {
         store.keep_mail_move(record, true).await?;
         store.upsert(vec![original]).await?;

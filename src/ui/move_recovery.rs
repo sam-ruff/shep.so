@@ -44,11 +44,12 @@ impl App {
     pub(super) fn handle_move_recovery(&mut self, message: Message) {
         match message {
             Message::Retry(record) => {
+                // The engine refuses, with a visible reason, when another group
+                // change owns the message; the step that started this move does not.
                 if record.finished()
                     || self.move_recovery.pending.contains_key(&record.token)
                     || self.move_recovery.pending.len() >= CHANNEL_CAPACITY
                     || self.mail_actions.moving(&record.original.id)
-                    || self.bulk_action_owns_mail(&record.original.id)
                 {
                     return;
                 }

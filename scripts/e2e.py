@@ -1912,7 +1912,8 @@ class NativeFlows(unittest.TestCase):
         self.archive_two_for_recovery()
         self.mcp.batch({"type":"restart","crash":True},
                        {**check("bulk.jobs.0.remaining",0),"timeout_ms":5000},
-                       check("bulk.jobs.0.uncertain",1),check("bulk.jobs.0.completed",1),check("total",119),
+                       # The unconfirmed archive keeps looking archived until it is reviewed.
+                       check("bulk.jobs.0.uncertain",1),check("bulk.jobs.0.completed",1),check("total",118),
                        click(1330,36),check("dialog","BulkHistory"),wait(80),click(700,490),
                        check("bulk.items.0.status","uncertain"),check("bulk.items.1.status","done"),
                        shot("bulk-crash-unconfirmed-review"),click(550,480),check("bulk.resolving",None,"ne"),
@@ -5571,6 +5572,23 @@ class NativeFlows(unittest.TestCase):
             with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as cache:
                 row = cache.execute("SELECT value FROM kv WHERE key='fixture_move_submission'").fetchone()
                 self.assertEqual(json.loads(row[0]) if row else 0, 1 if mode == "missing-destination" else 0)
+
+    def test_unconfirmed_individual_move_shows_moved_and_retry_frees_it(self):
+        # An individual move whose acknowledgement timed out once left its group
+        # step and move record waiting on each other, so Retry was refused.
+        result = self.mcp.call("desktop.start", move_recovery="group-unconfirmed", persistent=True)
+        print(f"Unconfirmed individual move: {result['artifacts']}", flush=True)
+        self.mcp.batch(check("folder", "INBOX"), click(85,576), check("folder", "Projects"),
+                       check("total", 1), check("selected", "Recovered keepsake"),
+                       check("reader_text_ready", True), wait(150), shot("unconfirmed-move-shown-moved"),
+                       click(1245,192), check("move_recovery.pending", 1), check("dialog", None),
+                       check("move_recovery.pending", 0), check("move_recovery.total", 0),
+                       check("notice", "Move completed.", "contains"), check("mail_pending", 0),
+                       shot("unconfirmed-move-retried"), key("ctrl+d"),
+                       {**check("total", 0), "timeout_ms": 5000}, check("mail_pending", 0),
+                       shot("unconfirmed-move-deleted"), {"type": "restart"},
+                       check("move_recovery.total", 0), click(85,576), check("folder", "Projects"),
+                       check("total", 0))
 
     def test_move_retry_compact_dark_reader(self):
         result = self.mcp.call("desktop.start", move_recovery="missing-destination", persistent=True)

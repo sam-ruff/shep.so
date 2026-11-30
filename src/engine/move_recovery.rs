@@ -1,4 +1,5 @@
 use super::*;
+use crate::bulk::MoveRecoveryOwner;
 use crate::mail_actions::{
     journal::{MoveRecord, RecoveryAction},
     runner,
@@ -49,17 +50,46 @@ impl Engine {
         }
         let saved = self.store.mail_move(record.token.clone()).await?;
         let record = recovery_snapshot(&record, saved, action)?;
-        if action == RecoveryAction::Retry && record.finished() {
-            return Ok(record);
-        }
-        anyhow::ensure!(!record.finished(), "This move is already resolved.");
-        anyhow::ensure!(
-            self.store
-                .bulk_owner(record.original.id.clone())
-                .await?
-                .is_none(),
-            "This move belongs to a pending group action. Review that group in Mail changes first."
-        );
+        let owner = self
+            .store
+            .move_recovery_owner(record.original.id.clone())
+            .await?;
+        let recovered = if action == RecoveryAction::Retry && record.finished() {
+            record
+        } else {
+            anyhow::ensure!(!record.finished(), "This move is already resolved.");
+            anyhow::ensure!(
+                !matches!(owner, MoveRecoveryOwner::Group(_)),
+                "This move belongs to a pending group action. Review that group in Mail changes first."
+            );
+            self.recover_unfinished_move(record, action).await?
+        };
+        self.settle_move_owner(owner, &recovered).await?;
+        Ok(recovered)
+    }
+
+    /// Settles the unconfirmed group step that started this move once the move
+    /// journal has a verified result.
+    pub(super) async fn settle_move_owner(
+        &self,
+        owner: MoveRecoveryOwner,
+        record: &MoveRecord,
+    ) -> anyhow::Result<()> {
+        let MoveRecoveryOwner::Unconfirmed { job, position } = owner else {
+            return Ok(());
+        };
+        self.store
+            .settle_unconfirmed_bulk_move(job, position, record.clone())
+            .await
+            .context("The move finished, but its entry in Mail changes could not be updated")?;
+        Ok(())
+    }
+
+    async fn recover_unfinished_move(
+        &self,
+        record: MoveRecord,
+        action: RecoveryAction,
+    ) -> anyhow::Result<MoveRecord> {
         for id in [&record.original.account_id, &record.receipt.account] {
             self.store.ensure_folder_idle(id.clone()).await?;
         }

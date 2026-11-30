@@ -2,6 +2,7 @@
 mod wait;
 
 use shep::{
+    bulk::{Action, MoveRecoveryOwner, Receipt},
     mail_actions::{
         journal::*,
         runner::{self, Connection, Inspection, SubmissionError},
@@ -703,4 +704,86 @@ async fn reviewed_unconfirmed_move_never_deletes_source_without_exact_unique_des
             (0, 1, 0)
         );
     }
+}
+
+#[tokio::test]
+async fn unconfirmed_individual_move_is_recovered_by_its_journal_and_settles_the_group_step() {
+    let store = Store::memory().unwrap();
+    let (record, mut server) = setup(&store, false).await;
+    let action = Action::Move {
+        account: None,
+        folder: "Keep".into(),
+    };
+    store
+        .start_individual_mail_action("archive".into(), record.original.clone(), action)
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .move_recovery_owner(record.original.id.clone())
+            .await
+            .unwrap(),
+        MoveRecoveryOwner::Group("archive".into()),
+        "Queued group work still owns the message"
+    );
+    let item = store
+        .claim_bulk_item("archive".into())
+        .await
+        .unwrap()
+        .expect("claimed move");
+    store.prepare_mail_move(record.clone()).await.unwrap();
+    let job = store
+        .finish_bulk_item(
+            item,
+            Err(("The server acknowledgment timed out.".into(), true)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(job.uncertain, 1);
+    assert_eq!(
+        store
+            .move_recovery_owner(record.original.id.clone())
+            .await
+            .unwrap(),
+        MoveRecoveryOwner::Unconfirmed {
+            job: "archive".into(),
+            position: 0
+        }
+    );
+
+    server.inspection = Inspection::DestinationPresent;
+    let located = runner::recover(&store, &mut server, record.clone())
+        .await
+        .unwrap();
+    assert_eq!(located.stage, MoveStage::Located);
+    assert_eq!(server.submitted, 0, "A verified copy is never moved again");
+    assert!(
+        store
+            .settle_unconfirmed_bulk_move("archive".into(), 0, located.clone())
+            .await
+            .unwrap()
+    );
+    let job = store.bulk_job("archive".into()).await.unwrap();
+    assert_eq!((job.uncertain, job.completed), (0, 1));
+    let items = store.bulk_items("archive".into(), None).await.unwrap();
+    assert!(matches!(
+        &items[0].receipt,
+        Some(Receipt::Move(receipt))
+            if receipt.current.as_ref().map(|m| &m.id)
+                == located.receipt.current.as_ref().map(|m| &m.id)
+    ));
+    assert_eq!(
+        store
+            .move_recovery_owner(record.original.id.clone())
+            .await
+            .unwrap(),
+        MoveRecoveryOwner::Free
+    );
+    assert!(
+        !store
+            .settle_unconfirmed_bulk_move("archive".into(), 0, located)
+            .await
+            .unwrap(),
+        "A settled step cannot be settled again"
+    );
 }

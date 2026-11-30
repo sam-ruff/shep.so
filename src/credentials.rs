@@ -8,6 +8,16 @@ use tokio::sync::{mpsc, oneshot};
 const CAPACITY: usize = 32;
 mod account_setup;
 
+/// An account password could not be read, so no server connection was opened.
+#[derive(Debug)]
+pub struct CredentialsUnavailable(pub String);
+impl std::fmt::Display for CredentialsUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for CredentialsUnavailable {}
+
 /// Validate IDs from portable data before they can address this profile's
 /// credential store. Display names and email addresses are not restricted.
 pub(crate) fn connection_id(id: &str, caldav: bool) -> anyhow::Result<()> {
@@ -166,9 +176,15 @@ impl Credentials {
             None if smtp && account.smtp_separate_password => format!("{}:smtp", account.id),
             None => account.id.clone(),
         };
+        let unavailable = |message: String| anyhow::Error::new(CredentialsUnavailable(message));
         self.call(&key, Operation::Read)
-            .await?
-            .context("Credentials are missing from this profile. Reconnect in Preferences.")
+            .await
+            .map_err(|error| unavailable(format!("{error:#}")))?
+            .ok_or_else(|| {
+                unavailable(
+                    "Credentials are missing from this profile. Reconnect in Preferences.".into(),
+                )
+            })
     }
     pub async fn read_optional(&self, id: &str) -> anyhow::Result<Option<SecretString>> {
         self.call(&self.resolved_key(id).await?, Operation::Read)

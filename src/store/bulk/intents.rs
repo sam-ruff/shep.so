@@ -135,19 +135,19 @@ pub(super) fn refresh_scope(
     c.execute(
         "INSERT INTO bulk_effects(id,job,position,account,folder,unread,starred)
          SELECT l.id,a.job,a.position,
-           max(CASE WHEN o.field='location' AND i.status IN ('queued','running','repair')
+           max(CASE WHEN o.field='location' AND i.status IN ('queued','running','repair','uncertain')
                AND (i.undo=1 OR j.undo_requested=0)
                THEN CASE i.undo WHEN 1 THEN json_extract(i.original,'$.account_id')
                     ELSE json_extract(j.action,'$.Move.account') END END),
-           max(CASE WHEN o.field='location' AND i.status IN ('queued','running','repair')
+           max(CASE WHEN o.field='location' AND i.status IN ('queued','running','repair','uncertain')
                AND (i.undo=1 OR j.undo_requested=0)
                THEN CASE i.undo WHEN 1 THEN json_extract(i.original,'$.folder')
                     ELSE json_extract(j.action,'$.Move.folder') END END),
-           max(CASE WHEN o.field='unread' AND i.status IN ('queued','running','repair')
+           max(CASE WHEN o.field='unread' AND i.status IN ('queued','running','repair','uncertain')
                AND (i.undo=1 OR j.undo_requested=0)
                THEN CASE i.undo WHEN 1 THEN json_extract(i.receipt,'$.Flags.before.unread')
                     ELSE json_extract(j.action,'$.Flags.unread') END END),
-           max(CASE WHEN o.field='starred' AND i.status IN ('queued','running','repair')
+           max(CASE WHEN o.field='starred' AND i.status IN ('queued','running','repair','uncertain')
                AND (i.undo=1 OR j.undo_requested=0)
                THEN CASE i.undo WHEN 1 THEN json_extract(i.receipt,'$.Flags.before.starred')
                     ELSE json_extract(j.action,'$.Flags.starred') END END)

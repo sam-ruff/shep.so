@@ -30,13 +30,15 @@ pub(super) fn schema(c: &Connection) -> anyhow::Result<()> {
         BEGIN SELECT RAISE(ABORT,'This message belongs to an unfinished move. Resolve it before changing its identity.'); END;
         CREATE VIEW IF NOT EXISTS selectable_mail AS SELECT m.* FROM messages m
         WHERE NOT EXISTS(SELECT 1 FROM mail_moves j WHERE j.cache_id=m.id);
-        CREATE VIEW IF NOT EXISTS recovered_mail AS
+        DROP VIEW IF EXISTS recovered_bulk;
+        DROP VIEW IF EXISTS recovered_mail;
+        CREATE VIEW recovered_mail AS
         SELECT m.rowid AS rowid,m.id,m.account,m.folder,m.sender,m.subject,m.body,m.timestamp,m.unread,m.starred,m.data,m.raw,0 AS pending_move
-        FROM messages m WHERE NOT EXISTS(SELECT 1 FROM mail_moves j WHERE j.cache_id=m.id AND j.stage IN ('committed','local'))
+        FROM messages m WHERE NOT EXISTS(SELECT 1 FROM mail_moves j WHERE j.cache_id=m.id AND j.stage IN ('started','copied','committed','local'))
         UNION ALL
         SELECT m.rowid AS rowid,m.id,j.destination_account,json_extract(j.data,'$.receipt.folder'),m.sender,m.subject,m.body,m.timestamp,m.unread,m.starred,m.data,m.raw,1 AS pending_move
-        FROM mail_moves j JOIN messages m ON m.id=j.cache_id WHERE j.stage IN ('committed','local');
-        CREATE VIEW IF NOT EXISTS recovered_bulk AS SELECT m.rowid AS rowid,m.id,
+        FROM mail_moves j JOIN messages m ON m.id=j.cache_id WHERE j.stage IN ('started','copied','committed','local');
+        CREATE VIEW recovered_bulk AS SELECT m.rowid AS rowid,m.id,
         COALESCE(e.account,m.account) AS account,COALESCE(e.folder,m.folder) AS folder,
         m.sender,m.subject,m.body,m.timestamp,COALESCE(e.unread,m.unread) AS unread,
         COALESCE(e.starred,m.starred) AS starred,m.data,m.raw,m.pending_move
@@ -45,7 +47,7 @@ pub(super) fn schema(c: &Connection) -> anyhow::Result<()> {
 }
 pub(super) fn has_projection(c: &Connection) -> anyhow::Result<bool> {
     Ok(c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM mail_moves WHERE stage IN ('committed','local'))",
+        "SELECT EXISTS(SELECT 1 FROM mail_moves WHERE stage IN ('started','copied','committed','local'))",
         [],
         |r| r.get(0),
     )?)

@@ -2,7 +2,7 @@
 //! owns arbitrarily large groups. Effects describe pending display state only;
 //! provider code always reads the original messages table.
 use super::*;
-use crate::bulk::{Action, Item, Job, Receipt};
+use crate::bulk::{Action, Item, Job, MoveRecoveryOwner, Receipt};
 use rusqlite::OptionalExtension;
 mod intents;
 
@@ -10,6 +10,61 @@ pub(super) fn reproject_lineage(c: &Connection, lineage: &str) -> anyhow::Result
     let item: Option<(String, i64)> = c.query_row("SELECT job,position FROM bulk_admissions WHERE lineage=? ORDER BY sequence DESC LIMIT 1", [lineage], |r|Ok((r.get(0)?,r.get(1)?))).optional()?;
     if let Some((job, position)) = item {
         intents::refresh_scope(c, &job, Some(position))?;
+        bump(c)?;
+    }
+    Ok(())
+}
+
+/// Repairs unconfirmed steps saved by earlier builds. A failed password read
+/// was saved as unconfirmed although nothing reached the server (no move
+/// journal record proves it), so it returns to the queue. Unconfirmed steps
+/// also lost their projection, so the requested change shows again.
+pub(super) fn reconcile_unconfirmed_steps(c: &Connection) -> anyhow::Result<()> {
+    let undispatched: Vec<(String, i64)> = c
+        .prepare(
+            "SELECT job,position FROM bulk_items WHERE status='uncertain' AND undo=0
+            AND (error LIKE 'Platform secure storage failure%'
+                OR error LIKE 'Couldn''t access platform secure storage%'
+                OR error LIKE 'Credentials are missing from this profile%'
+                OR error LIKE 'The credential service stopped%')
+            AND NOT EXISTS(SELECT 1 FROM mail_moves m WHERE m.source_id=bulk_items.id)",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (job_id, position) in &undispatched {
+        let admitted: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM bulk_admissions WHERE job=? AND position=?)",
+            params![job_id, position],
+            |r| r.get(0),
+        )?;
+        let status = match (job(c, job_id)?.undo_requested, admitted) {
+            (true, _) => "cancelled",
+            (false, true) => "queued",
+            (false, false) => "failed",
+        };
+        if status != "queued" {
+            c.execute(
+                "DELETE FROM bulk_effects WHERE job=? AND position=?",
+                params![job_id, position],
+            )?;
+        }
+        c.execute(
+            "UPDATE bulk_items SET status=?,error=NULL WHERE job=? AND position=?",
+            params![status, job_id, position],
+        )?;
+    }
+    let unconfirmed: Vec<(String, i64)> = c
+        .prepare("SELECT i.job,i.position FROM bulk_items i JOIN bulk_jobs j ON j.id=i.job
+            WHERE i.status='uncertain' AND i.undo=0 AND j.undo_requested=0
+            AND EXISTS(SELECT 1 FROM bulk_admissions a WHERE a.job=i.job AND a.position=i.position)
+            AND EXISTS(SELECT 1 FROM bulk_effects e WHERE e.job=i.job AND e.position=i.position
+                AND e.account IS NULL AND e.folder IS NULL AND e.unread IS NULL AND e.starred IS NULL)")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (job_id, position) in undispatched.iter().chain(&unconfirmed) {
+        intents::refresh_scope(c, job_id, Some(*position))?;
+    }
+    if !undispatched.is_empty() || !unconfirmed.is_empty() {
         bump(c)?;
     }
     Ok(())
@@ -606,64 +661,245 @@ impl Store {
         result: Result<Receipt, (String, bool)>,
     ) -> anyhow::Result<Job> {
         self.run(move |c| {
-            let tx=c.transaction()?;
-            let current: (String,bool)=tx.query_row("SELECT status,undo FROM bulk_items WHERE job=? AND position=?",params![item.job,item.position as i64],|r|Ok((r.get(0)?,r.get(1)?)))?;
-            anyhow::ensure!(matches!(current.0.as_str(), "running" | "repair") && current.1 == item.undo,"This mail-operation result is no longer current");
-            let acknowledged: Option<(bool, String)> = tx.query_row(
-                "SELECT undo,receipt FROM bulk_flag_receipts WHERE job=? AND position=?",
-                params![item.job,item.position as i64], |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
-            let result = if let Some((undo, receipt)) = acknowledged {
-                anyhow::ensure!(undo == item.undo, "This flag receipt belongs to another phase");
-                let receipt: Receipt = serde_json::from_str(&receipt)?;
-                let Receipt::Flags { after, .. } = &receipt else { anyhow::bail!("Invalid stored flag receipt") };
-                let original = item.original.as_ref().context("The acknowledged message is unavailable")?;
-                let changed = tx.execute("UPDATE messages SET unread=COALESCE(?,unread),starred=COALESCE(?,starred) WHERE id=? AND account=? AND folder=? AND json_extract(data,'$.remote_id') IS ?",
-                    params![after.unread,after.starred,original.id,original.account_id,original.folder,original.remote_id])?;
-                anyhow::ensure!(changed == 1, "The server confirmed this change, but its cached message changed. Refresh History to repair it.");
-                write_ledger::record_acknowledged(&tx, &original.account_id, &original.id, WriteKind::Flags, chrono::Utc::now().timestamp())?;
-                tx.execute("DELETE FROM bulk_flag_receipts WHERE job=? AND position=?",params![item.job,item.position as i64])?;
-                Ok(receipt)
-            } else { result };
-            let claimed: Vec<String> = tx.prepare("SELECT id FROM bulk_effects WHERE job=? AND position=?")?
-                .query_map(params![item.job,item.position as i64], |r|r.get(0))?.collect::<rusqlite::Result<_>>()?;
-            tx.execute("DELETE FROM bulk_effects WHERE job=? AND position=?",params![item.job,item.position as i64])?;
-            match result {
-                Ok(receipt) => {
-                    if matches!(receipt, Receipt::Superseded) {
-                        tx.execute("UPDATE bulk_items SET status='cancelled',error='A newer decision owns this field. This change was not sent.' WHERE job=? AND position=?", params![item.job,item.position as i64])?;
-                        intents::refresh_item(&tx, &item)?;
-                        bump(&tx)?;
-                        let result = job(&tx, &item.job)?;
-                        tx.commit()?;
-                        return Ok(result);
-                    }
-                    // Retain the forward receipt for auditing even after Undo.
-                    let saved = if item.undo { item.receipt.clone().unwrap() } else { receipt };
-                    tx.execute("UPDATE bulk_items SET status='done',receipt=?,error=NULL WHERE job=? AND position=?",params![serde_json::to_string(&saved)?,item.job,item.position as i64])?;
-                    if !item.undo && job(&tx,&item.job)?.undo_requested {
-                        let mut inverse=item.clone();inverse.receipt=Some(saved);
-                        // Failure to stage Undo must never roll back a durable
-                        // acknowledgment of the successful forward operation.
-                        tx.execute_batch("SAVEPOINT inverse_effect")?;
-                        let staged = inverse_effect(&tx,&inverse);
-                        let error = if let Err(error)=staged { tx.execute_batch("ROLLBACK TO inverse_effect")?; Some(error.to_string()) } else { None };
-                        tx.execute_batch("RELEASE inverse_effect")?;
-                        tx.execute("UPDATE bulk_items SET undo=1,status=?,error=? WHERE job=? AND position=?",
-                            params![if error.is_some() {"failed"} else {"queued"}, error,item.job,item.position as i64])?;
-                    }
-                }
-                Err((error,uncertain)) => {
-                    let cancelled = !uncertain && !item.undo && job(&tx,&item.job)?.undo_requested;
-                    let status = if uncertain {"uncertain"} else if cancelled {"cancelled"} else {"failed"};
-                    tx.execute("UPDATE bulk_items SET status=?,error=? WHERE job=? AND position=?",params![status,error,item.job,item.position as i64])?;
-                    if uncertain {
-                        for id in claimed { tx.execute("INSERT INTO bulk_effects(id,job,position) VALUES(?,?,?)",params![id,item.job,item.position as i64])?; }
-                    }
-                }
-            }
+            let tx = c.transaction()?;
+            let current: (String, bool) = tx.query_row(
+                "SELECT status,undo FROM bulk_items WHERE job=? AND position=?",
+                params![item.job, item.position as i64],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            anyhow::ensure!(
+                matches!(current.0.as_str(), "running" | "repair") && current.1 == item.undo,
+                "This mail-operation result is no longer current"
+            );
+            record_item_result(&tx, &item, result)?;
+            bump(&tx)?;
+            let result = job(&tx, &item.job)?;
+            tx.commit()?;
+            Ok(result)
+        })
+        .await
+    }
+}
+
+impl Store {
+    /// Returns a running step that never reached the server to the queue. Its
+    /// change keeps showing and the error explains why it is waiting.
+    pub async fn return_bulk_item(&self, item: Item, error: String) -> anyhow::Result<Job> {
+        self.run(move |c| {
+            let tx = c.transaction()?;
+            let returned = tx.execute(
+                "UPDATE bulk_items SET status='queued',error=? WHERE job=? AND position=? AND status='running' AND undo=?",
+                params![error, item.job, item.position as i64, item.undo],
+            )?;
+            anyhow::ensure!(returned == 1, "This mail-operation result is no longer current");
             intents::refresh_item(&tx, &item)?;
-            bump(&tx)?;let result=job(&tx,&item.job)?;tx.commit()?;Ok(result)
-        }).await
+            bump(&tx)?;
+            let result = job(&tx, &item.job)?;
+            tx.commit()?;
+            Ok(result)
+        })
+        .await
+    }
+}
+
+/// Saves a step's result after the caller has checked the item is still current.
+fn record_item_result(
+    tx: &Connection,
+    item: &Item,
+    result: Result<Receipt, (String, bool)>,
+) -> anyhow::Result<()> {
+    let acknowledged: Option<(bool, String)> = tx
+        .query_row(
+            "SELECT undo,receipt FROM bulk_flag_receipts WHERE job=? AND position=?",
+            params![item.job, item.position as i64],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let result = if let Some((undo, receipt)) = acknowledged {
+        anyhow::ensure!(
+            undo == item.undo,
+            "This flag receipt belongs to another phase"
+        );
+        let receipt: Receipt = serde_json::from_str(&receipt)?;
+        let Receipt::Flags { after, .. } = &receipt else {
+            anyhow::bail!("Invalid stored flag receipt")
+        };
+        let original = item
+            .original
+            .as_ref()
+            .context("The acknowledged message is unavailable")?;
+        let changed = tx.execute("UPDATE messages SET unread=COALESCE(?,unread),starred=COALESCE(?,starred) WHERE id=? AND account=? AND folder=? AND json_extract(data,'$.remote_id') IS ?",
+                    params![after.unread,after.starred,original.id,original.account_id,original.folder,original.remote_id])?;
+        anyhow::ensure!(
+            changed == 1,
+            "The server confirmed this change, but its cached message changed. Refresh History to repair it."
+        );
+        write_ledger::record_acknowledged(
+            tx,
+            &original.account_id,
+            &original.id,
+            WriteKind::Flags,
+            chrono::Utc::now().timestamp(),
+        )?;
+        tx.execute(
+            "DELETE FROM bulk_flag_receipts WHERE job=? AND position=?",
+            params![item.job, item.position as i64],
+        )?;
+        Ok(receipt)
+    } else {
+        result
+    };
+    // An unconfirmed result keeps showing the requested change until it is resolved.
+    if !matches!(result, Err((_, true))) {
+        tx.execute(
+            "DELETE FROM bulk_effects WHERE job=? AND position=?",
+            params![item.job, item.position as i64],
+        )?;
+    }
+    match result {
+        Ok(receipt) => {
+            if matches!(receipt, Receipt::Superseded) {
+                tx.execute("UPDATE bulk_items SET status='cancelled',error='A newer decision owns this field. This change was not sent.' WHERE job=? AND position=?", params![item.job,item.position as i64])?;
+                intents::refresh_item(tx, item)?;
+                return Ok(());
+            }
+            // Retain the forward receipt for auditing even after Undo.
+            let saved = if item.undo {
+                item.receipt.clone().unwrap()
+            } else {
+                receipt
+            };
+            tx.execute("UPDATE bulk_items SET status='done',receipt=?,error=NULL WHERE job=? AND position=?",params![serde_json::to_string(&saved)?,item.job,item.position as i64])?;
+            if !item.undo && job(tx, &item.job)?.undo_requested {
+                let mut inverse = item.clone();
+                inverse.receipt = Some(saved);
+                // Failure to stage Undo must never roll back a durable
+                // acknowledgment of the successful forward operation.
+                tx.execute_batch("SAVEPOINT inverse_effect")?;
+                let staged = inverse_effect(tx, &inverse);
+                let error = if let Err(error) = staged {
+                    tx.execute_batch("ROLLBACK TO inverse_effect")?;
+                    Some(error.to_string())
+                } else {
+                    None
+                };
+                tx.execute_batch("RELEASE inverse_effect")?;
+                tx.execute(
+                    "UPDATE bulk_items SET undo=1,status=?,error=? WHERE job=? AND position=?",
+                    params![
+                        if error.is_some() { "failed" } else { "queued" },
+                        error,
+                        item.job,
+                        item.position as i64
+                    ],
+                )?;
+            }
+        }
+        Err((error, uncertain)) => {
+            let cancelled = !uncertain && !item.undo && job(tx, &item.job)?.undo_requested;
+            let status = if uncertain {
+                "uncertain"
+            } else if cancelled {
+                "cancelled"
+            } else {
+                "failed"
+            };
+            tx.execute(
+                "UPDATE bulk_items SET status=?,error=? WHERE job=? AND position=?",
+                params![status, error, item.job, item.position as i64],
+            )?;
+        }
+    }
+    intents::refresh_item(tx, item)
+}
+
+impl Store {
+    /// Whether a group step stops the move journal recovering this message.
+    /// The step that started the move only waits for that recovery.
+    pub async fn move_recovery_owner(&self, id: String) -> anyhow::Result<MoveRecoveryOwner> {
+        self.run(move |c| {
+            let owners: Vec<(String, i64, Option<String>)> = c
+                .prepare(
+                    "SELECT a.job,a.position,i.status FROM bulk_admissions a
+                    JOIN mail_lineage l ON l.lineage=a.lineage JOIN bulk_items i ON i.job=a.job AND i.position=a.position
+                    WHERE l.id=?1 AND i.status IN ('queued','running','repair','uncertain')
+                    UNION SELECT e.job,e.position,i.status FROM bulk_effects e
+                    LEFT JOIN bulk_items i ON i.job=e.job AND i.position=e.position WHERE e.id=?1",
+                )?
+                .query_map([&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let [(job_id, position, status)] = owners.as_slice() else {
+                return Ok(owners
+                    .into_iter()
+                    .next()
+                    .map_or(MoveRecoveryOwner::Free, |(job, ..)| MoveRecoveryOwner::Group(job)));
+            };
+            let blocked = MoveRecoveryOwner::Group(job_id.clone());
+            if status.as_deref() != Some("uncertain")
+                || !matches!(job(c, job_id)?.action, Action::Move { .. })
+            {
+                return Ok(blocked);
+            }
+            let (item_id, undo): (String, bool) = c.query_row(
+                "SELECT id,undo FROM bulk_items WHERE job=? AND position=?",
+                params![job_id, position],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if item_id != id || undo {
+                return Ok(blocked);
+            }
+            Ok(MoveRecoveryOwner::Unconfirmed {
+                job: job_id.clone(),
+                position: *position as u64,
+            })
+        })
+        .await
+    }
+
+    /// Settles an unconfirmed group move from the move journal's verified
+    /// result. Returns false when the step no longer waits for it.
+    pub async fn settle_unconfirmed_bulk_move(
+        &self,
+        job_id: String,
+        position: u64,
+        record: crate::mail_actions::journal::MoveRecord,
+    ) -> anyhow::Result<bool> {
+        use crate::mail_actions::journal::MoveStage;
+        self.run(move |c| {
+            let tx = c.transaction()?;
+            let Some(row) = tx
+                .query_row(
+                    "SELECT position,id,original,undo,status,receipt,error FROM bulk_items WHERE job=? AND position=?",
+                    params![job_id, position as i64],
+                    read_item,
+                )
+                .optional()?
+            else {
+                return Ok(false);
+            };
+            let item = parse_item(&job_id, row)?;
+            if item.status != "uncertain" || item.undo || item.id != record.original.id {
+                return Ok(false);
+            }
+            match record.stage {
+                MoveStage::Located => {
+                    record_item_result(&tx, &item, Ok(Receipt::Move(Box::new(record.receipt))))?;
+                }
+                MoveStage::Kept => {
+                    tx.execute("DELETE FROM bulk_effects WHERE job=? AND position=?", params![job_id, position as i64])?;
+                    tx.execute(
+                        "UPDATE bulk_items SET status='cancelled',error=? WHERE job=? AND position=?",
+                        params![crate::bulk::ACCEPTED_STATE_NOTE, job_id, position as i64],
+                    )?;
+                    intents::refresh_item(&tx, &item)?;
+                }
+                _ => return Ok(false),
+            }
+            bump(&tx)?;
+            tx.commit()?;
+            Ok(true)
+        })
+        .await
     }
     /// Undo cancels work which never reached a provider and reverses only durable
     /// successful receipts. A running step is reversed after its acknowledgment.
@@ -677,7 +913,7 @@ impl Store {
             tx.execute("UPDATE bulk_jobs SET undo_requested=1,paused=0 WHERE id=?",[&id])?;
             // The in-flight provider retains ownership, but Undo immediately
             // restores the cached source's display until its receipt arrives.
-            tx.execute("UPDATE bulk_effects SET account=NULL,folder=NULL,unread=NULL,starred=NULL WHERE job=? AND position IN (SELECT position FROM bulk_items WHERE job=? AND status IN ('running','repair') AND undo=0)",params![id,id])?;
+            tx.execute("UPDATE bulk_effects SET account=NULL,folder=NULL,unread=NULL,starred=NULL WHERE job=? AND position IN (SELECT position FROM bulk_items WHERE job=? AND status IN ('running','repair','uncertain') AND undo=0)",params![id,id])?;
 
             tx.execute("DELETE FROM bulk_effects WHERE job=? AND position IN (SELECT position FROM bulk_items WHERE job=? AND status='queued' AND undo=0)",params![id,id])?;
             tx.execute("UPDATE bulk_items SET status='cancelled' WHERE job=? AND status='queued' AND undo=0",[&id])?;
@@ -809,7 +1045,6 @@ impl Store {
         let id = lease.id.clone();
         self.run(move |c| {
             let tx=c.transaction()?;
-            tx.execute("UPDATE bulk_effects SET account=NULL,folder=NULL,unread=NULL,starred=NULL WHERE job=? AND position IN (SELECT position FROM bulk_items WHERE job=? AND status='running' AND NOT EXISTS(SELECT 1 FROM bulk_flag_receipts r WHERE r.job=bulk_items.job AND r.position=bulk_items.position))",params![id,id])?;
             let recovered = tx.execute("UPDATE bulk_items SET status='uncertain',error='Shep closed before this change was acknowledged. Refresh and check the source and destination folders before resolving it.' WHERE job=? AND status='running' AND NOT EXISTS(SELECT 1 FROM bulk_flag_receipts r WHERE r.job=bulk_items.job AND r.position=bulk_items.position)",[&id])?;
             if recovered > 0 { intents::refresh(&tx, &id)?; bump(&tx)?; }
             let result=job(&tx,&id)?;tx.commit()?;Ok(result)

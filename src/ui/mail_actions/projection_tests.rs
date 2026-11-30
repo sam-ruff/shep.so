@@ -286,7 +286,8 @@ async fn legacy_prior_recovery_keeps_retarget_source_body_counts_and_original_un
             "Archive"
         );
         assert_eq!(
-            app.page.inbox_unread["fixture"], 0,
+            app.page.inbox_unread.get("fixture").copied().unwrap_or(0),
+            0,
             "{result}: Inbox counted once"
         );
         assert_eq!(
@@ -334,7 +335,8 @@ async fn legacy_prior_recovery_keeps_retarget_source_body_counts_and_original_un
         let _ = app.move_receipt(request, original.clone(), "Projects".into(), response);
         assert!(!app.mail_actions.moves.contains_key(&original.id));
         assert_eq!(
-            app.page.inbox_unread["fixture"], 0,
+            app.page.inbox_unread.get("fixture").copied().unwrap_or(0),
+            0,
             "{result}: no stale Inbox restoration"
         );
         assert_eq!((app.page.total, app.page.rows.len()), (1, 1), "{result}");
@@ -1006,7 +1008,10 @@ async fn keeping_local_copy_retires_original_server_undo_and_rekeys_the_reader()
         ),
     );
     store.prepare_mail_move(record.clone()).await.unwrap();
-    app.set_mail_page(Arc::new(store.query(app.query.clone()).await.unwrap()));
+    // The move was requested from this reader, so its page observes the message.
+    let mut query = app.query.clone();
+    query.observe = vec![detail.summary.id.clone()];
+    app.set_mail_page(Arc::new(store.query(query).await.unwrap()));
     let token = app.action_toasts.add("fixture", "Keep", Instant::now());
     app.remember_move(token, &detail.summary);
     app.mail_actions.undo.get_mut(&token).unwrap().receipt = Some(Arc::new(record.receipt.clone()));

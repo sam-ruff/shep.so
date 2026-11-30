@@ -10,6 +10,19 @@ use serde::{Deserialize, Serialize};
 pub const ACCEPTED_STATE_NOTE: &str =
     "Current mail state accepted. This change will not be retried or included in group Undo.";
 
+/// Which group step, if any, owns a message whose move is being recovered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MoveRecoveryOwner {
+    Free,
+    /// Another group change must finish or be reviewed first.
+    Group(String),
+    /// The unconfirmed group step that started this move.
+    Unconfirmed {
+        job: String,
+        position: u64,
+    },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Action {
     Move {

@@ -212,21 +212,7 @@ impl App {
                     let previous = std::mem::replace(&mut base.rows[index], mail.clone());
                     base.unread = base.unread.saturating_sub(usize::from(previous.unread))
                         + usize::from(mail.unread);
-                    if self.selected.as_ref() == Some(&original.id) {
-                        self.selected = Some(mail.id.clone());
-                        self.conversation = Default::default();
-                        self.bulk.waiting_reader = None;
-                        if let Some(detail) = &mut self.detail
-                            && detail.summary.id == original.id
-                        {
-                            Arc::make_mut(detail).summary = mail.clone();
-                        }
-                    }
-                    for detail in &mut self.detail_cache {
-                        if detail.summary.id == original.id {
-                            Arc::make_mut(detail).summary = mail.clone();
-                        }
-                    }
+                    self.follow_moved_reader(original, mail);
                 } else {
                     let removed = base.rows.remove(index);
                     base.total = base.total.saturating_sub(1);
@@ -239,7 +225,28 @@ impl App {
                     }
                 }
             }
+        } else if !failed && let Some(mail) = current {
+            // The row already left this page; the open reader still follows it.
+            self.follow_moved_reader(original, mail);
         }
         self.mail_actions.base_page = Arc::new(base);
+    }
+
+    fn follow_moved_reader(&mut self, original: &Mail, mail: &Mail) {
+        if self.selected.as_ref() == Some(&original.id) {
+            self.selected = Some(mail.id.clone());
+            self.conversation = Default::default();
+            self.bulk.waiting_reader = None;
+            if let Some(detail) = &mut self.detail
+                && detail.summary.id == original.id
+            {
+                Arc::make_mut(detail).summary = mail.clone();
+            }
+        }
+        for detail in &mut self.detail_cache {
+            if detail.summary.id == original.id {
+                Arc::make_mut(detail).summary = mail.clone();
+            }
+        }
     }
 }

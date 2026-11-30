@@ -320,12 +320,11 @@ impl Engine {
             {
                 continue;
             }
-            if self
+            let owner = self
                 .store
-                .bulk_owner(record.original.id.clone())
-                .await?
-                .is_some()
-            {
+                .move_recovery_owner(record.original.id.clone())
+                .await?;
+            if matches!(owner, crate::bulk::MoveRecoveryOwner::Group(_)) {
                 continue;
             }
             let record = self.store.begin_mail_move_lookup(saved, now).await?;
@@ -354,7 +353,20 @@ impl Engine {
                     {
                         output.send(Event::Error(error.clone())).await?;
                     }
+                    let job = match &owner {
+                        crate::bulk::MoveRecoveryOwner::Unconfirmed { job, .. } => {
+                            Some(job.clone())
+                        }
+                        _ => None,
+                    };
+                    if let Err(error) = self.settle_move_owner(owner, &record).await {
+                        output.send(Event::Error(format!("{error:#}"))).await?;
+                    }
                     output.send(Event::MoveRecovered(Arc::new(record))).await?;
+                    if let Some(job) = job {
+                        let job = self.store.bulk_job(job).await?;
+                        output.send(Event::BulkUpdate(Arc::new(job))).await?;
+                    }
                     self.workspace(&mut output).await?;
                 }
                 Err(_) if record.stage.unsubmitted() => {}
@@ -1307,7 +1319,59 @@ mod tests {
 
     #[cfg(feature = "test-support")]
     #[tokio::test]
-    async fn transient_failure_keeps_the_row_in_place_and_undo_releases_a_device_only_move() {
+    async fn unconfirmed_individual_archive_stays_archived_and_automatic_recovery_settles_it() {
+        let (engine, scripted, original) = scripted_engine(ScriptedReply::Unconfirmed).await;
+        let store = engine.store.clone();
+        let archive = crate::bulk::Action::Move {
+            account: None,
+            folder: "Archive".into(),
+        };
+        store
+            .start_individual_mail_action("archive".into(), original.clone(), archive)
+            .await
+            .unwrap();
+        let (mut output, _events) = futures::channel::mpsc::channel(256);
+        engine
+            .execute_bulk_work("archive".into(), None, usize::MAX, None, &mut output)
+            .await;
+        assert_eq!(store.bulk_job("archive".into()).await.unwrap().uncertain, 1);
+        let shown = in_folder(&store, "Archive").await;
+        assert!(
+            shown.rows.iter().any(|m| m.id == original.id) && shown.is_placeholder(&original.id),
+            "the unconfirmed Archive keeps showing as archived"
+        );
+        assert!(
+            !in_folder(&store, "INBOX")
+                .await
+                .rows
+                .iter()
+                .any(|m| m.id == original.id)
+        );
+
+        *scripted.reply.lock().unwrap() = ScriptedReply::Accept;
+        engine
+            .recover_completed_moves(output.clone())
+            .await
+            .unwrap();
+        let job = store.bulk_job("archive".into()).await.unwrap();
+        assert_eq!((job.uncertain, job.completed), (0, 1));
+        let archived = in_folder(&store, "Archive").await;
+        let row = archived
+            .rows
+            .iter()
+            .find(|m| m.remote_id == "91.38")
+            .expect("recovered destination");
+        assert!(!archived.is_placeholder(&row.id));
+        assert_eq!(
+            store.move_recovery_owner(row.id.clone()).await.unwrap(),
+            crate::bulk::MoveRecoveryOwner::Free,
+            "the message can be moved or deleted again"
+        );
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn transient_failure_shows_the_move_and_undo_releases_a_device_only_move() {
         let (engine, scripted, original) = scripted_engine(ScriptedReply::Unconfirmed).await;
         let (output, _events) = futures::channel::mpsc::channel(32);
         let error = engine
@@ -1325,13 +1389,18 @@ mod tests {
             record.stage,
             crate::mail_actions::journal::MoveStage::Started
         );
+        let archive = in_folder(&store, "Archive").await;
         assert!(
-            !in_folder(&store, "Archive")
+            archive.rows.iter().any(|m| m.id == original.id)
+                && archive.move_placeholders.contains(&original.id),
+            "an unconfirmed move keeps showing at its destination until it is resolved"
+        );
+        assert!(
+            !in_folder(&store, "INBOX")
                 .await
                 .rows
                 .iter()
-                .any(|m| m.id == original.id),
-            "an unconfirmed move is never shown at its destination"
+                .any(|m| m.id == original.id)
         );
         assert!(record.error.as_deref().unwrap().contains("unconfirmed"));
 

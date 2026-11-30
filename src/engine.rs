@@ -1269,10 +1269,20 @@ impl Engine {
             }
             Command::RecoverMailMove(request, record, action, confirmed) => {
                 let token = record.token.clone();
+                let owner = self
+                    .store
+                    .move_recovery_owner(record.original.id.clone())
+                    .await;
                 let result = self
                     .recover_mail_move((*record).clone(), action, confirmed)
                     .await;
                 let recovered = result.as_ref().ok().cloned();
+                if recovered.is_some()
+                    && let Ok(crate::bulk::MoveRecoveryOwner::Unconfirmed { job, .. }) = owner
+                {
+                    let job = self.store.bulk_job(job).await?;
+                    output.send(Event::BulkUpdate(Arc::new(job))).await?;
+                }
                 output
                     .send(Event::MailMoveRecovery(
                         request,
