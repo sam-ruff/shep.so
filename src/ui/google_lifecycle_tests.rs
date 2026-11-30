@@ -219,10 +219,12 @@ fn google_disconnect_completion_leaves_an_unrelated_editor_open() {
     let (mut app, _) = App::new();
     app.google_disconnect_pending = Some(0);
     app.open(Dialog::Event);
-    let _ = app.handle(Message::Field("title", "Keep this event".into()));
+    let _ = app.handle(Message::EventEditor(editor::Event::Title(
+        "Keep this event".into(),
+    )));
     let _ = app.handle(Message::Backend(Event::GoogleDisconnected(0, Ok(()))));
     assert_eq!(app.dialog, Some(Dialog::Event));
-    assert_eq!(app.field("title"), "Keep this event");
+    assert_eq!(app.event_title(), "Keep this event");
 }
 
 #[tokio::test]

@@ -228,25 +228,25 @@ async fn event_dialog_editing_keys() {
     h.click_id("event-title").await;
     h.expect("native_focus", "event-title").await;
     h.type_text("Team lunch Friday").await;
-    h.expect("fields.title", "Team lunch Friday").await;
+    h.expect("event_form.title", "Team lunch Friday").await;
     h.key("ctrl+BackSpace").await;
-    h.expect("fields.title", "Team lunch ").await;
+    h.expect("event_form.title", "Team lunch ").await;
     h.key("ctrl+z").await;
-    h.expect("fields.title", "Team lunch Friday").await;
+    h.expect("event_form.title", "Team lunch Friday").await;
     h.key("ctrl+y").await;
-    h.expect("fields.title", "Team lunch ").await;
+    h.expect("event_form.title", "Team lunch ").await;
     h.key("ctrl+z").await;
-    h.expect("fields.title", "Team lunch Friday").await;
+    h.expect("event_form.title", "Team lunch Friday").await;
     h.key("Home").await;
     h.key("ctrl+shift+Right").await;
     h.type_text("S").await;
-    h.expect("fields.title", "S lunch Friday").await;
+    h.expect("event_form.title", "S lunch Friday").await;
     h.key("ctrl+z").await;
-    h.expect("fields.title", "Team lunch Friday").await;
+    h.expect("event_form.title", "Team lunch Friday").await;
     // Y and N answer some dialogs; in a field they are only text.
     h.key("End").await;
     h.type_text(" yn").await;
-    h.expect("fields.title", "Team lunch Friday yn").await;
+    h.expect("event_form.title", "Team lunch Friday yn").await;
     h.expect("dialog", "Event").await;
 }
 

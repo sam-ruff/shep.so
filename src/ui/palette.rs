@@ -6,6 +6,18 @@ use iced::widget::{button, column, container, row, space, text};
 use iced::{Alignment, Border, Length};
 use std::cell::RefCell;
 
+/// Calendar colours, mid-tone so their washes and text read in light and dark.
+pub(super) const CALENDAR_COLOURS: [iced::Color; 8] = [
+    iced::Color::from_rgb8(0x25, 0x63, 0xEB),
+    iced::Color::from_rgb8(0x16, 0xA3, 0x4A),
+    iced::Color::from_rgb8(0xD9, 0x77, 0x06),
+    iced::Color::from_rgb8(0xDB, 0x27, 0x77),
+    iced::Color::from_rgb8(0x08, 0x91, 0xB2),
+    iced::Color::from_rgb8(0x7C, 0x3A, 0xED),
+    iced::Color::from_rgb8(0xEA, 0x58, 0x0C),
+    iced::Color::from_rgb8(0x0D, 0x94, 0x88),
+];
+
 /// Owned by the UI thread; only rebuild the iced palette when its input changes.
 type Cached = RefCell<Option<(Palette, bool, Theme)>>;
 

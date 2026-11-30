@@ -20,6 +20,7 @@ macro_rules! scenarios {
     };
 }
 
+mod calendar;
 mod formatting;
 mod harness;
 mod mail;

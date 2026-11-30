@@ -219,7 +219,7 @@ impl App {
             layers.into()
         }
     }
-    fn page_header<'a>(
+    pub(super) fn page_header<'a>(
         &self,
         title: impl Into<std::borrow::Cow<'a, str>>,
         subtitle: impl Into<std::borrow::Cow<'a, str>>,
@@ -1002,205 +1002,6 @@ impl App {
         ]
         .spacing(4)
         .into()
-    }
-    fn calendar_view(&self) -> Element<'_, Message> {
-        let header = self.page_header(
-            "Calendar",
-            "",
-            row![
-                self.icon_action("sync", "Refresh calendar", Message::SyncCalendar),
-                button(text("New event").size(13))
-                    .padding([10, 16])
-                    .style(primary)
-                    .on_press(Message::Open(Dialog::Event))
-            ]
-            .spacing(10)
-            .into(),
-        );
-        let month_header = row![
-            text(self.month.format("%B %Y").to_string())
-                .size(20)
-                .font(BOLD),
-            space().width(Length::Fill),
-            action("Today", Message::Today),
-            self.icon_action("left", "Previous month", Message::Month(-1)),
-            self.icon_action("chevron", "Next month", Message::Month(1))
-        ]
-        .spacing(9)
-        .align_y(Alignment::Center);
-        let mut weekdays = row![].spacing(1);
-        for d in ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"] {
-            weekdays = weekdays.push(
-                container(muted(d).size(10).font(BOLD))
-                    .center_x(Length::Fill)
-                    .padding(10),
-            );
-        }
-        let start =
-            self.month - chrono::Duration::days(self.month.weekday().num_days_from_monday() as i64);
-        let today = chrono::Local::now().date_naive();
-        let mut weeks = column![weekdays].spacing(1);
-        for week in 0..6 {
-            let mut days = row![].spacing(1);
-            for weekday in 0..7 {
-                let day = start + chrono::Duration::days(week * 7 + weekday);
-                let selected = day == self.day;
-                let in_month = day.month() == self.month.month();
-                let mut content = column![
-                    container(text(day.day().to_string()).size(12).font(if day == today {
-                        BOLD
-                    } else {
-                        iced::Font::DEFAULT
-                    }))
-                    .padding([2, 3])
-                ]
-                .spacing(6);
-                for event in self.events.iter().filter(|e| event_day(e) == day).take(2) {
-                    content = content.push(
-                        container(text(truncate(&event.title, 19)).size(9))
-                            .padding([4, 5])
-                            .width(Length::Fill)
-                            .style(|t| {
-                                let p = colors(t);
-                                container::Style {
-                                    background: Some(p.tint.into()),
-                                    text_color: Some(p.accent),
-                                    border: Border {
-                                        radius: 4.into(),
-                                        ..Default::default()
-                                    },
-                                    ..Default::default()
-                                }
-                            }),
-                    );
-                }
-                days = days.push(
-                    mouse_area(
-                        button(content)
-                            .padding(9)
-                            .width(Length::Fill)
-                            .height(Length::Fill)
-                            .style(move |t, status| {
-                                let p = colors(t);
-                                button::Style {
-                                    background: Some(
-                                        if selected {
-                                            p.tint
-                                        } else if matches!(status, button::Status::Hovered) {
-                                            p.subtle
-                                        } else {
-                                            p.surface
-                                        }
-                                        .into(),
-                                    ),
-                                    text_color: if in_month { p.text } else { p.muted },
-                                    border: Border {
-                                        color: if day == today { p.accent } else { p.border },
-                                        width: if day == today { 1.5 } else { 0.5 },
-                                        radius: 4.into(),
-                                    },
-                                    ..Default::default()
-                                }
-                            })
-                            .on_press(Message::Day(day)),
-                    )
-                    .on_double_click(Message::NewEventOnDay(day)),
-                );
-            }
-            weeks = weeks.push(days.height(Length::Fill));
-        }
-        let grid = container(
-            column![month_header, space().height(8), weeks.height(Length::Fill)].spacing(12),
-        )
-        .padding(23)
-        .style(card)
-        .width(Length::Fill)
-        .height(Length::Fill);
-        let mut agenda = column![
-            muted(self.day.format("%A").to_string().to_uppercase())
-                .size(10)
-                .font(BOLD),
-            text(self.day.format("%d %B").to_string())
-                .size(24)
-                .font(BOLD),
-            space().height(12)
-        ]
-        .spacing(7);
-        let events: Vec<_> = self
-            .events
-            .iter()
-            .filter(|e| event_day(e) == self.day)
-            .collect();
-        if events.is_empty() {
-            agenda = agenda.push(
-                container(
-                    column![
-                        icon("sun", 26.),
-                        text("No events on this day").size(13).font(BOLD),
-                        muted("No events planned for this day.").size(11)
-                    ]
-                    .spacing(16),
-                )
-                .padding([25, 0]),
-            );
-        }
-        for event in events {
-            agenda = agenda
-                .push(
-                    button(
-                        column![
-                            muted(if event.all_day {
-                                "All day".into()
-                            } else {
-                                format!(
-                                    "{} – {}",
-                                    event.start.with_timezone(&chrono::Local).format("%H:%M"),
-                                    event.end.with_timezone(&chrono::Local).format("%H:%M")
-                                )
-                            })
-                            .size(10),
-                            text(&event.title).size(13).font(BOLD),
-                            muted(&event.location).size(11)
-                        ]
-                        .spacing(9),
-                    )
-                    .padding(15)
-                    .width(Length::Fill)
-                    .style(outline)
-                    .on_press(Message::EditEvent(event.key())),
-                )
-                .push(space().height(6));
-        }
-        agenda = agenda
-            .push(space().height(Length::Fill))
-            .push(line())
-            .push(muted("YOUR CALENDARS").size(10).font(BOLD))
-            .push(space().height(5));
-        for source in &self.workspace.calendars {
-            agenda =
-                agenda.push(row![icon("calendar", 14.), text(&source.name).size(11)].spacing(9));
-        }
-        agenda = agenda.push(space().height(9)).push(action(
-            "Connect a calendar",
-            Message::Open(Dialog::Calendar),
-        ));
-        let body = row![
-            grid,
-            container(agenda)
-                .padding(23)
-                .width(if self.size.width < 1200. { 220. } else { 275. })
-                .height(Length::Fill)
-                .style(card)
-        ]
-        .spacing(18);
-        let mut content = column![header].spacing(23);
-        if self.calendar_actions.has_changes() {
-            content = content.push(self.calendar_changes_view());
-        }
-        container(content.push(body.height(Length::Fill)))
-            .padding([27, 28])
-            .height(Length::Fill)
-            .into()
     }
     fn preferences_view(&self) -> Element<'_, Message> {
         let header = self.page_header(
@@ -2525,6 +2326,7 @@ impl App {
             Dialog::MoveConfirm => ("Move to another account?", ""),
             Dialog::DiscardDraft => ("Discard draft?", ""),
             Dialog::Event => ("Calendar event", "Times use this device's timezone."),
+            Dialog::DeleteEvent => ("Delete event?", ""),
             Dialog::Export => (
                 if self.export_all {
                     "Save all attachments"
@@ -2616,18 +2418,8 @@ impl App {
                 }
             }
             Dialog::DiscardDraft => body = body.push(self.discard_draft_form()),
-            Dialog::Event if self.editing_event.is_some() && !self.event_access().update => body = body.push(self.read_only_event()),
-            Dialog::Event=>{
-                let choices:Vec<_>=self.workspace.calendars.iter().filter(|s| if let Some(event) = &self.editing_event { s.id == event.source_id } else { s.access.create }).map(|a|Choice(a.id.clone(),a.name.clone())).collect();let chosen=choices.iter().find(|a|a.0==self.field("source")).cloned();
-                body=body.spacing(14).push(column![text("Title").size(12).font(BOLD),input("Event title",self.field("title"),|v|Message::Field("title",v)).id("event-title")].spacing(8)).push(column![text("Calendar").size(12).font(BOLD), if choices.is_empty() {
-                        Element::from(column![text(if self.workspace.calendars.is_empty() { "No calendar connected" } else { "No writable calendar connected" }).size(12), action("Connect calendar", Message::ConnectCalendarFromEvent)].spacing(10))
-                    } else {
-                        Element::from(pick_list(choices,chosen,|c:Choice|Message::Field("source",c.0)).placeholder("Choose a calendar").text_size(12).padding(12).style(select_input).menu_style(select_menu).width(Length::Fill))
-                    }].spacing(8))
-                    .push(checkbox(self.field("all_day")=="true").label("All day").on_toggle(|v|Message::Field("all_day",v.to_string())))
-                    .push(row![form_field("Start date · YYYY-MM-DD","2026-09-05",self.field("date"),"date",false),form_field("Last date · YYYY-MM-DD","2026-09-05",self.field("end_date"),"end_date",false)].spacing(15)).push(if self.field("all_day")=="true" { Element::from(space()) } else { Element::from(row![form_field("From · HH:MM","09:00",self.field("start"),"start",false),form_field("To · HH:MM","10:00",self.field("end"),"end",false)].spacing(15)) }).push(form_field("Location","Somewhere lovely",self.field("location"),"location",false))
-                    .push(row![button(text("Save event").size(12)).padding([12,18]).style(primary).on_press_maybe((!self.field("source").is_empty()).then_some(Message::SaveEvent)),space().width(Length::Fill),if self.editing_event.is_some() && self.event_access().delete {Element::from(action("Delete event",Message::DeleteEvent))}else{Element::from(space())}].spacing(10));
-            }
+            Dialog::Event => body = body.spacing(14).push(self.event_dialog()),
+            Dialog::DeleteEvent => body = body.push(self.delete_event_form()),
             Dialog::Export=>body=body.push(form_field("Full destination path","/home/you/Downloads/message.eml",self.field("path"),"path",false)).push(action("Browse…",Message::BrowseExport)).push(button(text("Save file").size(12)).padding([12,18]).style(primary).on_press(Message::SaveExport)),
             Dialog::Attachment => body = body.push(self.attachment_preview_form()),
             Dialog::RemoveBackup => body = body
@@ -2717,13 +2509,6 @@ pub(super) fn truncate(text: &str, max: usize) -> String {
         output.push('…');
     }
     output
-}
-fn event_day(e: &CalendarEvent) -> NaiveDate {
-    if e.all_day {
-        e.start.date_naive()
-    } else {
-        e.start.with_timezone(&chrono::Local).date_naive()
-    }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Choice(pub(super) String, pub(super) String);

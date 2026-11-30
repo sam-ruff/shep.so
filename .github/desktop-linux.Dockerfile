@@ -27,7 +27,7 @@ RUN curl --fail --location --proto '=https' --tlsv1.2 --connect-timeout 15 --max
       https://static.rust-lang.org/rustup/archive/1.29.1/x86_64-unknown-linux-gnu/rustup-init -o /tmp/rustup-init \
     && echo 'dda7234360b7f578ca8b0ddcb80145646fa61a67c1720a5abc7051b35c9fcb71  /tmp/rustup-init' | sha256sum --check --strict \
     && chmod +x /tmp/rustup-init \
-    && /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain 1.96.0 --component rustfmt --component clippy \
+    && /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain 1.98.1 --component rustfmt --component clippy \
     && chmod -R a+rX /opt/rustup /opt/cargo \
     && rm /tmp/rustup-init
 

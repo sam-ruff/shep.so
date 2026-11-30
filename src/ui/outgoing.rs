@@ -306,10 +306,12 @@ mod tests {
         let _ = app.handle(Message::Tab(Tab::Calendar));
         assert_eq!(app.tab, Tab::Calendar);
         app.open(Dialog::Event);
-        let _ = app.handle(Message::Field("title", "Keep this event".into()));
+        let _ = app.handle(Message::EventEditor(editor::Event::Title(
+            "Keep this event".into(),
+        )));
         let _ = app.handle(Message::Backend(Event::Sent(id.clone(), revision)));
         let _ = app.handle(Message::Backend(Event::ReviewOutgoing(id, revision)));
         assert_eq!(app.dialog, Some(Dialog::Event));
-        assert_eq!(app.field("title"), "Keep this event");
+        assert_eq!(app.event_title(), "Keep this event");
     }
 }

@@ -8,7 +8,9 @@ mod attachment_preview_tests;
 mod backups;
 mod bulk;
 mod calendar_actions;
+mod calendar_grid;
 mod calendar_setup;
+mod calendar_view;
 mod change_refresh;
 mod closing;
 mod components;
@@ -74,13 +76,14 @@ use crate::{
     shortcuts::{Action, Slot},
     store::{PreferenceSnapshot, Workspace},
 };
-use chrono::{Datelike, NaiveDate, TimeZone};
+use chrono::TimeZone;
 use components::*;
 use iced::{
     Element, Size, Subscription, Task, Theme,
     keyboard::{self, Key},
     widget::{self, text_editor},
 };
+use iced_cube::data::calendar::editor;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
@@ -122,6 +125,7 @@ pub enum Dialog {
     MoveConfirm,
     DiscardDraft,
     Event,
+    DeleteEvent,
     Export,
     Attachment,
     Restore,
@@ -303,13 +307,12 @@ pub enum Message {
     FormattingShortcutsOff,
     Editor(iced_cube::rich_text_editor::Action),
     Formatting(iced_cube::formatting_toolbar::Event),
-    Month(i32),
-    Day(NaiveDate),
-    NewEventOnDay(NaiveDate),
-    Today,
+    CalendarView(iced_cube::data::calendar::Event),
+    EventEditor(iced_cube::data::calendar::editor::Event),
     EditEvent(String),
     SaveEvent,
     DeleteEvent,
+    ConfirmDeleteEvent,
     DismissCalendarChange(u64),
     InspectCalendarChange(u64),
     RetryCalendarChange(u64),
@@ -520,9 +523,13 @@ pub struct App {
     pending_details: HashSet<String>,
     events: Arc<Vec<CalendarEvent>>,
     events_revision: u64,
-    month: NaiveDate,
-    day: NaiveDate,
+    calendar: iced_cube::data::calendar::State,
+    calendar_grid: calendar_view::Projected,
     editing_event: Option<CalendarEvent>,
+    event_form: Option<iced_cube::data::calendar::editor::State>,
+    /// The event a delete confirmation names, and whether it came from the
+    /// event form, which cancelling returns to.
+    delete_review: Option<(CalendarEvent, bool)>,
     calendar_setup: calendar_setup::CalendarSetup,
     calendar_actions: calendar_actions::State,
     removal: removals::Removal,
@@ -574,6 +581,9 @@ pub struct App {
     /// Fixture owner that never answers a newer build's restart request.
     #[cfg(feature = "test-support")]
     hold_restart_requests: bool,
+    /// An in-process test program, which must not reach the session bus.
+    #[cfg(feature = "test-support")]
+    headless_fixture: bool,
     #[cfg(feature = "test-support")]
     store_truth: store_truth::State,
     #[cfg(feature = "test-support")]
@@ -611,23 +621,46 @@ async fn write_observation(
 }
 
 pub fn run(activation: Option<crate::activation::Signal>, mailto: Option<String>) -> iced::Result {
+    program(activation, mailto).run()
+}
+
+/// The application, built but not run, so `main` and tests share it.
+pub fn program(
+    activation: Option<crate::activation::Signal>,
+    mailto: Option<String>,
+) -> iced::Daemon<impl iced::Program<State = App, Message = Message, Theme = Theme>> {
+    configure(move || App::boot(activation.clone(), mailto.clone()))
+}
+
+/// The application on the in-memory fixture workspace, as `--demo` starts it,
+/// without the desktop badge, which would publish on the session bus.
+#[cfg(feature = "test-support")]
+pub fn fixture_program()
+-> iced::Daemon<impl iced::Program<State = App, Message = Message, Theme = Theme>> {
+    configure(|| {
+        let (mut app, initial) = App::new();
+        app.demo = true;
+        app.headless_fixture = true;
+        let opening = app.open_main_window();
+        (app, Task::batch([initial, opening]))
+    })
+}
+
+fn configure(
+    boot: impl Fn() -> (App, Task<Message>) + 'static,
+) -> iced::Daemon<impl iced::Program<State = App, Message = Message, Theme = Theme>> {
     iced_cube::theme::set_font(iced::Font::with_name("Noto Sans"));
-    iced::daemon(
-        move || App::boot(activation.clone(), mailto.clone()),
-        App::update,
-        App::window_view,
-    )
-    .title("Shep — Mail & Calendar")
-    .theme(|app: &App, _| app.theme())
-    .scale_factor(|app: &App, _| app.preferences.interface_scale as f32 / 100.)
-    .subscription(App::subscription)
-    .default_font(iced::Font::with_name("Noto Sans"))
-    .font(include_bytes!("../../assets/NotoSans-Regular.ttf").as_slice())
-    .font(include_bytes!("../../assets/NotoSans-SemiBold.ttf").as_slice())
-    // Italic text in the message editor.
-    .font(include_bytes!("../../assets/NotoSans-Italic.ttf").as_slice())
-    .font(include_bytes!("../../assets/NotoSans-SemiBoldItalic.ttf").as_slice())
-    .run()
+    iced::daemon(boot, App::update, App::window_view)
+        .title("Shep — Mail & Calendar")
+        .theme(|app: &App, _| app.theme())
+        .scale_factor(|app: &App, _| app.preferences.interface_scale as f32 / 100.)
+        .subscription(App::subscription)
+        .default_font(iced::Font::with_name("Noto Sans"))
+        .font(include_bytes!("../../assets/NotoSans-Regular.ttf").as_slice())
+        .font(include_bytes!("../../assets/NotoSans-SemiBold.ttf").as_slice())
+        // Italic text in the message editor.
+        .font(include_bytes!("../../assets/NotoSans-Italic.ttf").as_slice())
+        .font(include_bytes!("../../assets/NotoSans-SemiBoldItalic.ttf").as_slice())
 }
 impl App {
     fn window_view(&self, _window: iced::window::Id) -> Element<'_, Message> {
@@ -655,7 +688,6 @@ impl App {
         } else {
             None
         };
-        let today = chrono::Local::now().date_naive();
         let (mut panes, inbox) = widget::pane_grid::State::new(MailPane::Inbox);
         let (_, reader_split) = panes
             .split(widget::pane_grid::Axis::Vertical, inbox, MailPane::Reader)
@@ -771,9 +803,11 @@ impl App {
                 pending_details: HashSet::new(),
                 events: Arc::new(Vec::new()),
                 events_revision: 0,
-                month: today.with_day(1).unwrap(),
-                day: today,
+                calendar: calendar_grid::initial(),
+                calendar_grid: Default::default(),
                 editing_event: None,
+                event_form: None,
+                delete_review: None,
                 calendar_setup: Default::default(),
                 calendar_actions: Default::default(),
                 removal: Default::default(),
@@ -823,6 +857,8 @@ impl App {
                 #[cfg(feature = "test-support")]
                 hold_restart_requests: demo && args.iter().any(|a| a == "--hold-restart-requests"),
                 #[cfg(feature = "test-support")]
+                headless_fixture: false,
+                #[cfg(feature = "test-support")]
                 store_truth: Default::default(),
                 #[cfg(feature = "test-support")]
                 draw_log: Default::default(),
@@ -865,6 +901,22 @@ impl App {
         } else {
             tick
         };
+        let badge =
+            Subscription::run(crate::desktop_badge::subscription).map(Message::DesktopBadge);
+        let html = Subscription::batch([
+            Subscription::run(crate::html_render::subscription)
+                .map(|e| Message::Html(html_reader::Message::Backend(e))),
+            Subscription::run(crate::html_render::preparation::subscription)
+                .map(|e| Message::Html(html_reader::Message::Prepared(e))),
+        ]);
+        // An in-process harness has one blocking thread, which the HTML
+        // workers would hold for good; its tests do not render HTML.
+        #[cfg(feature = "test-support")]
+        let (badge, html) = if self.headless_fixture {
+            (Subscription::none(), Subscription::none())
+        } else {
+            (badge, html)
+        };
         Subscription::batch([
             Subscription::run_with(self.activation.clone(), crate::activation::subscription).map(
                 |request| match request {
@@ -875,14 +927,11 @@ impl App {
                 },
             ),
             Subscription::run_with(self.demo, engine::subscription).map(Message::Backend),
-            Subscription::run(crate::desktop_badge::subscription).map(Message::DesktopBadge),
+            badge,
             Subscription::run_with(self.demo, crate::desktop_tray::subscription).map(Message::Tray),
             Subscription::run_with(self.demo, crate::notifications::subscription)
                 .map(|event| Message::Notification(notifications::Message::Backend(event))),
-            Subscription::run(crate::html_render::subscription)
-                .map(|e| Message::Html(html_reader::Message::Backend(e))),
-            Subscription::run(crate::html_render::preparation::subscription)
-                .map(|e| Message::Html(html_reader::Message::Prepared(e))),
+            html,
             tick,
             if self.refresh_animating() {
                 iced::time::every(std::time::Duration::from_millis(16)).map(Message::RefreshFrame)
@@ -1226,6 +1275,7 @@ impl App {
         self.move_confirm = None;
         self.dialog = Some(dialog);
         self.fields.clear();
+        self.event_form = None;
         self.remapping = None;
         match dialog {
             Dialog::Calendar => self.calendar_setup.invalidate(),
@@ -1241,13 +1291,9 @@ impl App {
             }
             Dialog::Event => {
                 self.editing_event = None;
-                self.fields.insert("date", self.day.to_string());
-                self.fields.insert("end_date", self.day.to_string());
+                self.event_form = Some(self.new_event_form(None));
                 self.fields
                     .insert("event_id", uuid::Uuid::new_v4().to_string());
-                self.fields.insert("all_day", "true".into());
-                self.fields.insert("start", "09:00".into());
-                self.fields.insert("end", "10:00".into());
                 if let Some(source) = self.workspace.calendars.iter().find(|s| s.access.create) {
                     self.fields.insert("source", source.id.clone());
                 }
@@ -1280,6 +1326,7 @@ impl App {
         let hidden_write = self.tray.hidden && !hidden_closing && self.has_required_close_work();
         let previous_notice = self.notice.as_ref().map(|(_, _, at)| *at);
         let task = self.handle(message);
+        self.sync_calendar_grid();
         self.pump_bulk();
         self.pump_account_setup_close();
         let close = self.continue_pending_close();
@@ -2407,6 +2454,7 @@ impl App {
                 }
             }
             Message::Tick => {
+                self.tick_calendar();
                 if self.notice.as_ref().is_none_or(|(_, error, _)| !error)
                     && self.sync_status.due(Instant::now())
                 {
@@ -2599,6 +2647,10 @@ impl App {
                 }
                 if self.dialog == Some(Dialog::DiscardDraft) {
                     self.cancel_discard_draft();
+                    return Task::none();
+                }
+                if self.dialog == Some(Dialog::DeleteEvent) {
+                    self.cancel_delete_event();
                     return Task::none();
                 }
                 if matches!(
@@ -3562,93 +3614,13 @@ impl App {
             }
             Message::Editor(action) => return self.edit_body(action),
             Message::Formatting(event) => return self.format_body(event),
-            Message::Month(delta) => {
-                let months = chrono::Months::new(delta.unsigned_abs());
-                self.month = if delta < 0 {
-                    self.month.checked_sub_months(months)
-                } else {
-                    self.month.checked_add_months(months)
-                }
-                .unwrap_or(self.month);
-            }
-            Message::Today => {
-                self.day = chrono::Local::now().date_naive();
-                self.month = self.day.with_day(1).unwrap();
-            }
-            Message::Day(day) => {
-                let id = format!("day:{day}");
-                let double = self
-                    .last_click
-                    .as_ref()
-                    .is_some_and(|(last, time)| last == &id && time.elapsed().as_millis() < 400);
-                self.last_click = if double {
-                    None
-                } else {
-                    Some((id, Instant::now()))
-                };
-                self.day = day;
-                if double {
-                    return self.handle(Message::NewEventOnDay(day));
+            Message::CalendarView(event) => return self.calendar_event(event),
+            Message::EventEditor(event) => {
+                if let Some(form) = &mut self.event_form {
+                    form.update(event);
                 }
             }
-            Message::NewEventOnDay(day) => {
-                self.day = day;
-                self.open(Dialog::Event);
-                return self.focus_after_layout("event-title");
-            }
-            Message::EditEvent(key) => {
-                if let Some(event) = self
-                    .calendar_recovery_event(&key)
-                    .or_else(|| self.events.iter().find(|e| e.key() == key).cloned())
-                {
-                    self.open(Dialog::Event);
-                    self.fields.insert("title", event.title.clone());
-                    self.fields.insert("location", event.location.clone());
-                    self.fields.insert("source", event.source_id.clone());
-                    self.fields.insert(
-                        "date",
-                        event
-                            .start
-                            .with_timezone(&chrono::Local)
-                            .date_naive()
-                            .to_string(),
-                    );
-                    self.fields.insert(
-                        "start",
-                        event
-                            .start
-                            .with_timezone(&chrono::Local)
-                            .format("%H:%M")
-                            .to_string(),
-                    );
-                    self.fields.insert(
-                        "end",
-                        event
-                            .end
-                            .with_timezone(&chrono::Local)
-                            .format("%H:%M")
-                            .to_string(),
-                    );
-                    self.fields.insert(
-                        "end_date",
-                        event
-                            .end
-                            .with_timezone(&chrono::Local)
-                            .date_naive()
-                            .to_string(),
-                    );
-                    self.fields.insert("all_day", event.all_day.to_string());
-                    if event.all_day {
-                        self.fields
-                            .insert("date", event.start.date_naive().to_string());
-                        self.fields.insert(
-                            "end_date",
-                            (event.end.date_naive() - chrono::Duration::days(1)).to_string(),
-                        );
-                    }
-                    self.editing_event = Some(event);
-                }
-            }
+            Message::EditEvent(key) => self.edit_event(&key),
             Message::SaveEvent => match self.event_form() {
                 Ok(event) => {
                     self.begin_calendar_action(event, false);
@@ -3660,10 +3632,11 @@ impl App {
                     self.notice("This calendar does not allow deleting this event.", true);
                     return Task::none();
                 }
-                if let Some(event) = &self.editing_event {
-                    self.begin_calendar_action(event.clone(), true);
+                if let Some(event) = self.editing_event.clone() {
+                    self.review_delete_event(event, true);
                 }
             }
+            Message::ConfirmDeleteEvent => self.confirm_delete_event(),
             Message::DismissCalendarChange(request) => self.dismiss_calendar_change(request),
             Message::InspectCalendarChange(request) => self.inspect_calendar_change(request),
             Message::RetryCalendarChange(request) => self.retry_calendar_change(request),
@@ -4264,28 +4237,30 @@ impl App {
             },
             "Choose a calendar that allows this event to be saved."
         );
-        anyhow::ensure!(
-            !self.field("title").trim().is_empty(),
-            "Give your event a title."
-        );
+        let form = self
+            .event_form
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Open the event again before saving."))?;
+        anyhow::ensure!(!form.title().trim().is_empty(), "Give your event a title.");
         anyhow::ensure!(
             !self.field("source").is_empty(),
             "Connect a calendar first."
         );
-        let all_day = self.field("all_day") == "true";
-        let parse = |key: &str| -> anyhow::Result<chrono::DateTime<chrono::Utc>> {
-            let day = self.field(if key == "end" { "end_date" } else { "date" });
+        let all_day = form.is_all_day();
+        let parse = |field: editor::Field| -> anyhow::Result<chrono::DateTime<chrono::Utc>> {
+            let day = calendar_view::naive(form.date(field))
+                .ok_or_else(|| anyhow::anyhow!("Choose a date for the event."))?;
             if all_day {
-                let date = NaiveDate::parse_from_str(day, "%Y-%m-%d")?
-                    + chrono::Duration::days(i64::from(key == "end"));
-                return Ok(date.and_hms_opt(0, 0, 0).unwrap().and_utc());
+                let day = day + chrono::Duration::days(i64::from(field == editor::Field::End));
+                return Ok(day.and_time(chrono::NaiveTime::MIN).and_utc());
             }
-            let date = chrono::NaiveDateTime::parse_from_str(
-                &format!("{} {}", day, self.field(key)),
-                "%Y-%m-%d %H:%M",
-            )?;
+            let time = chrono::NaiveTime::from_num_seconds_from_midnight_opt(
+                u32::from(form.time(field)) * 60,
+                0,
+            )
+            .ok_or_else(|| anyhow::anyhow!("Choose a time for the event."))?;
             Ok(chrono::Local
-                .from_local_datetime(&date)
+                .from_local_datetime(&day.and_time(time))
                 .single()
                 .ok_or_else(|| {
                     anyhow::anyhow!(
@@ -4294,8 +4269,8 @@ impl App {
                 })?
                 .with_timezone(&chrono::Utc))
         };
-        let start = parse("start")?;
-        let end = parse("end")?;
+        let start = parse(editor::Field::Start)?;
+        let end = parse(editor::Field::End)?;
         anyhow::ensure!(end > start, "The end time must be after the start time.");
         if let Some(event) = &self.editing_event {
             anyhow::ensure!(
@@ -4322,15 +4297,11 @@ impl App {
                 .map(|e| e.id.clone())
                 .unwrap_or_else(|| self.field("event_id").into()),
             source_id: self.field("source").into(),
-            title: self.field("title").into(),
+            title: form.title().trim().into(),
             start,
             end,
-            location: self.field("location").into(),
-            description: self
-                .editing_event
-                .as_ref()
-                .map(|e| e.description.clone())
-                .unwrap_or_default(),
+            location: form.location().trim().into(),
+            description: form.notes(),
             all_day,
             etag: self.editing_event.as_ref().and_then(|e| e.etag.clone()),
             remote_url: self
@@ -4461,6 +4432,20 @@ impl App {
                 }
                 Key::Character(value) if value.eq_ignore_ascii_case("y") => {
                     return self.handle_bulk(bulk::Message::Confirm);
+                }
+                Key::Character(value) if value.eq_ignore_ascii_case("n") => {
+                    return self.handle(Message::Close);
+                }
+                _ => {}
+            }
+        }
+        if self.dialog == Some(Dialog::DeleteEvent) && modifiers.is_empty() {
+            match &key {
+                Key::Named(keyboard::key::Named::Enter) => {
+                    return self.handle(Message::ConfirmDeleteEvent);
+                }
+                Key::Character(value) if value.eq_ignore_ascii_case("y") => {
+                    return self.handle(Message::ConfirmDeleteEvent);
                 }
                 Key::Character(value) if value.eq_ignore_ascii_case("n") => {
                     return self.handle(Message::Close);
@@ -4963,6 +4948,8 @@ impl App {
         #[cfg(feature = "test-support")]
         {
             data["calendar_actions"] = self.calendar_actions.observation();
+            data["calendar_grid"] = self.calendar_observation();
+            data["event_form"] = self.event_form_observation();
         }
         data["removed_google_calendars"] =
             serde_json::json!(self.workspace.removed_google_calendars);

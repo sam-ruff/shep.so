@@ -112,6 +112,11 @@ fn tab_focus(backwards: bool) -> Task<Message> {
     focus.chain(iced::advanced::widget::operate(FocusReport::default()).map(Message::NativeFocus))
 }
 
+fn focus_field(id: &'static str) -> Task<Message> {
+    widget::operation::focus(id)
+        .chain(iced::advanced::widget::operate(FocusReport::default()).map(Message::NativeFocus))
+}
+
 impl App {
     pub(super) fn native_key(
         &mut self,
@@ -135,7 +140,17 @@ impl App {
             }
             if key == Key::Named(keyboard::key::Named::Tab) {
                 self.commit_recipients_except(None);
-                return tab_focus(modifiers.shift());
+                // The toolbar's style menu is focusable, but Tab moves between
+                // the subject and the body as it always has.
+                let target = match (focus.field, modifiers.shift()) {
+                    (Some("subject"), false) => Some("compose-body"),
+                    (Some("compose-body"), true) => Some("subject"),
+                    _ => None,
+                };
+                return match target {
+                    Some(target) => focus_field(target),
+                    None => tab_focus(modifiers.shift()),
+                };
             }
             if key == Key::Named(keyboard::key::Named::Escape) && modifiers.is_empty() {
                 return self.handle(Message::CloseComposer);
@@ -168,6 +183,12 @@ impl App {
             && focus.find
         {
             return self.handle_find(find_message::Message::Next(modifiers.shift()));
+        }
+        if let Some(task) = self.calendar_key(&key, modifiers, captured, action) {
+            return task;
+        }
+        if key == Key::Named(keyboard::key::Named::Escape) && self.close_event_picker() {
+            return Task::none();
         }
         let input_guard = !captured
             && self.dialog.is_none()

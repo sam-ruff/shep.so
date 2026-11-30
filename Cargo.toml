@@ -8,7 +8,7 @@ exclude = ["backend", "flutter/rust"]
 name = "shep"
 version = "1.0.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.98.1"
 description = "A calm email and calendar client with excellent mouse and keyboard support"
 license = "MIT"
 
@@ -82,7 +82,8 @@ calamine = { version = "0.38.0", features = ["dates"] }
 zip = { version = "9.4.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 quick-xml = "0.42.0"
 cfb = "0.16.0"
-iced-cube = { version = "0.0.12", default-features = false, features = ["rich-text-editor", "formatting-toolbar"] }
+iced-cube = { version = "0.0.19", default-features = false, features = ["rich-text-editor", "formatting-toolbar", "calendar"] }
+icedwright-probe = "0.1.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = "=0.3.6"
@@ -117,6 +118,10 @@ mockall = "0.15.0"
 rsa = "0.10.0-rc.18"
 iced_runtime = "0.14.0"
 iced_test = "0.14"
+icedwright = "0.0.2"
+icedwright-probe = { version = "0.1.0", features = ["semantics"] }
+# Annotations for the calendar's own parts, compiled into tests only.
+iced-cube = { version = "0.0.19", default-features = false, features = ["icedwright"] }
 
 [patch.crates-io]
 curl = { path = "vendor/curl" }

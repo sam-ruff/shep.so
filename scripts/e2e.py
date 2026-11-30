@@ -2,6 +2,7 @@
 """Deterministic, non-AI equivalents of the native MCP interaction scenarios."""
 import base64
 import argparse
+import datetime
 import fnmatch
 import functools
 import importlib.util
@@ -162,6 +163,37 @@ def mail_row_y(index, state=None):
     state = state or {}
     scale = state.get("interface_scale", 100) / 100
     return round((194 + (index + .5) * 60 - state.get("inbox_scroll", 0)) * scale)
+
+
+def day_view():
+    """The calendar's Day view, scrolled to 08:00, through its own shortcut."""
+    return [key("d"), check("calendar_grid.view", "Day"), wait(150)]
+
+
+def calendar_event_point(utc_hour, compact=False):
+    """A point inside today's fixture event starting at `utc_hour` in the Day view.
+
+    The hours are 48 px apart and 09:00 sits at y=259 (y=303 at 900x640)."""
+    local_hour = datetime.datetime.now(datetime.timezone.utc).replace(
+        hour=utc_hour, minute=0, second=0, microsecond=0).astimezone().hour
+    nine = 303 if compact else 259
+    return (468 if compact else 720, nine + 48 * (local_hour - 9) + 16)
+
+
+def fixture_when(utc_hour, minutes=45):
+    """The `calendar_grid` observation of a fixture event today at `utc_hour`."""
+    start = datetime.datetime.now(datetime.timezone.utc).replace(
+        hour=utc_hour, minute=0, second=0, microsecond=0).astimezone()
+    end = start + datetime.timedelta(minutes=minutes)
+    return f"{start:%Y-%m-%d %H:%M}-{end:%H:%M}"
+
+
+# The event form at 1440x920 keeps one layout whether or not All day is set.
+NEW_EVENT, EVENT_TITLE, EVENT_SAVE, EVENT_DELETE = (1363, 45), (720, 307), (510, 713), (925, 712)
+# The delete confirmation's Keep event and Delete event buttons at 1440x920.
+DELETE_KEEP, DELETE_CONFIRM = (510, 547), (926, 547)
+# An empty half hour in today's Day view, after both fixture events.
+EMPTY_SLOT = (720, 620)
 
 
 STORE_SCREENSHOTS = ("mail-light", "calendar-light", "mail-dark", "compose-dark")
@@ -963,28 +995,28 @@ class NativeFlows(unittest.TestCase):
             print(f"Dropdown dismissal evidence: {started['artifacts']}", flush=True)
             label = "compact-dark" if compact else "light"
             # Calendar picker and the All day checkbox under its first menu row.
-            # Clearing All day adds the time row, which recentres the dialog.
-            picker, checkbox = ((450, 280), (200, 326)) if compact else ((720, 420), (470, 466))
-            timed_picker, timed_checkbox, timed_home = (((450, 257), (200, 302), (450, 336)) if compact
-                                                        else ((720, 389), (470, 435), (720, 469)))
-            region = (192, 302, 708, 378) if compact else (462, 443, 978, 518)
+            # The event form keeps its height when All day changes.
+            picker, checkbox = ((450, 257), (200, 301)) if compact else ((720, 384), (470, 427))
+            timed_picker, timed_checkbox = picker, checkbox
+            timed_home = (450, 337) if compact else (720, 464)
+            region = (192, 279, 708, 355) if compact else (462, 407, 978, 482)
             if compact:
                 self.mcp.batch(key("ctrl+comma"), check("tab", "Preferences"), click(563, 366), check("dark", True))
             self.mcp.batch(key("ctrl+2"), check("tab", "Calendar"), wait(80),
-                           click(823, 45) if compact else double_click(700, 474), check("dialog", "Event"),
-                           check("fields.source", "preview-calendar"), check("fields.all_day", "true"),
+                           click(823, 45) if compact else click(1363, 45), check("dialog", "Event"),
+                           check("fields.source", "preview-calendar"), check("event_form.all_day", True),
                            wait(150), shot(f"dropdown-dialog-closed-{label}"),
                            click(*picker), wait(250), shot(f"dropdown-dialog-open-{label}"),
                            key("Escape"), wait(250), check("dialog", "Event"), shot(f"dropdown-dialog-dismissed-{label}"),
                            # The menu row that covered the checkbox is gone: the checkbox takes the click.
-                           click(*checkbox), check("fields.all_day", "false"), check("fields.source", "preview-calendar"),
+                           click(*checkbox), check("event_form.all_day", False), check("fields.source", "preview-calendar"),
                            check("dialog", "Event"))
             self.assert_dropdown_dismissed(started["artifacts"], f"dropdown-dialog-closed-{label}",
                                            f"dropdown-dialog-open-{label}", f"dropdown-dialog-dismissed-{label}", region)
             # Mouse choices still work and Tab also closes the menu without leaving the dialog.
             self.mcp.batch(click(*timed_picker), wait(250), click(*timed_home), check("fields.source", "preview-home-calendar"),
                            click(*timed_picker), wait(250), key("Tab"), wait(250), check("dialog", "Event"),
-                           click(*timed_checkbox), check("fields.all_day", "true"),
+                           click(*timed_checkbox), check("event_form.all_day", True),
                            check("fields.source", "preview-home-calendar"), shot(f"dropdown-dialog-after-choices-{label}"),
                            # A second Escape reaches the dialog once the first has closed the menu.
                            click(*picker), wait(250), keys("Escape", "Escape"), check("dialog", None))
@@ -5818,12 +5850,12 @@ class NativeFlows(unittest.TestCase):
                        key("ctrl+z"), check("settings_search", "dark "), check("tab", "Preferences"))
         self.mcp.batch(key("ctrl+2"), check("tab", "Calendar"), double_click(700, 474),
                        check("dialog", "Event"), check("focused_input", "event-title"),
-                       type_text("Team lunch Friday"), key("ctrl+BackSpace"), check("fields.title", "Team lunch "),
-                       key("ctrl+z"), check("fields.title", "Team lunch Friday"),
-                       key("ctrl+y"), check("fields.title", "Team lunch "),
-                       key("ctrl+z"), check("fields.title", "Team lunch Friday"), key("Home"), key("ctrl+shift+Right"), type_text("S"), check("fields.title", "S lunch Friday"),
-                       key("ctrl+z"), check("fields.title", "Team lunch Friday"),
-                       key("End"), type_text(" yn"), check("fields.title", "Team lunch Friday yn"), check("dialog", "Event"),
+                       type_text("Team lunch Friday"), key("ctrl+BackSpace"), check("event_form.title", "Team lunch "),
+                       key("ctrl+z"), check("event_form.title", "Team lunch Friday"),
+                       key("ctrl+y"), check("event_form.title", "Team lunch "),
+                       key("ctrl+z"), check("event_form.title", "Team lunch Friday"), key("Home"), key("ctrl+shift+Right"), type_text("S"), check("event_form.title", "S lunch Friday"),
+                       key("ctrl+z"), check("event_form.title", "Team lunch Friday"),
+                       key("End"), type_text(" yn"), check("event_form.title", "Team lunch Friday yn"), check("dialog", "Event"),
                        shot("text-editing-event"))
 
     def test_compose_formatting_toolbar(self):
@@ -6768,7 +6800,8 @@ class NativeFlows(unittest.TestCase):
                        check("google_grant.access.calendar_write", False), check("google_grant.access.drive", False),
                        wait(80), shot("google-consent-requested-both-dark"), key("ctrl+2"), check("tab", "Calendar"),
                        wait(150), shot("google-consent-compact-calendar"),
-                       click(745, 348), check("dialog", "Event"), check("event_access.update", False),
+                       *day_view(), double_click(*calendar_event_point(9, compact=True)),
+                       check("dialog", "Event"), check("event_access.update", False), check("event_form.read_only", True),
                        shot("google-consent-existing-readonly-event"), key("Escape"), check("dialog", None),
                        key("ctrl+comma"), check("tab", "Preferences"),
                        wait(150), click(375, 156), check("settings_tab", "Accounts"),
@@ -6786,7 +6819,8 @@ class NativeFlows(unittest.TestCase):
                            key("ctrl+comma"), check("tab", "Preferences"),
                            click(470, 156), check("settings_tab", "Calendars"),
                            click(1240, 820), {"type": "scroll", "amount": 8}, wait(150), shot("google-permissions-" + mode),
-                           key("ctrl+2"), check("tab", "Calendar"), click(1260, 348), check("dialog", "Event"),
+                           key("ctrl+2"), check("tab", "Calendar"), *day_view(),
+                           double_click(*calendar_event_point(13)), check("dialog", "Event"),
                            check("event_access.update", mode == "calendar"), shot("google-event-" + mode),
                            key("Escape"), check("dialog", None), key("ctrl+comma"),
                            check("tab", "Preferences"), wait(80),
@@ -6818,8 +6852,9 @@ class NativeFlows(unittest.TestCase):
                        check("google_archived", "preview-calendar", "contains"), check("calendar_count", 2),
                        check("account_count", 2), check("events", 5), shot("google-disconnected-light"),
                        key("ctrl+2"), check("tab", "Calendar"), shot("google-calendar-offline"),
-                       click(1260, 348), check("dialog", "Event"), check("event_access.update", False),
-                       check("event_access.delete", False), shot("google-offline-event-read-only"),
+                       *day_view(), double_click(*calendar_event_point(13)), check("dialog", "Event"),
+                       check("event_access.update", False), check("event_access.delete", False),
+                       check("event_form.read_only", True), shot("google-offline-event-read-only"),
                        key("Escape"), check("dialog", None), key("ctrl+1"), check("tab", "Mail"),
                        check("total", 120), key("Down"), check("selected", "Your weekly workspace digest"))
 
@@ -6888,7 +6923,8 @@ class NativeFlows(unittest.TestCase):
                        click(470, 156), check("settings_tab", "Calendars"),
                        {"type": "hover", "x": 1220, "y": 790}, {"type": "scroll", "amount": 12}, wait(150),
                        shot("google-sign-in-legacy-client-light"),
-                       key("ctrl+2"), check("tab", "Calendar"), click(1260, 348), check("dialog", "Event"),
+                       key("ctrl+2"), check("tab", "Calendar"), *day_view(),
+                       double_click(*calendar_event_point(13)), check("dialog", "Event"),
                        check("event_access.update", True), key("Escape"), check("dialog", None),
                        key("ctrl+1"), check("tab", "Mail"), key("Down"), check("selected", "Your weekly workspace digest"))
         result = self.mcp.call("desktop.start", width=900, height=640, google_permissions="calendar",
@@ -7056,24 +7092,119 @@ class NativeFlows(unittest.TestCase):
 
     def test_calendar_read_only_event(self):
         self.mcp.call("desktop.start", readonly_calendars=True)
-        self.mcp.batch(key("ctrl+2"), check("tab", "Calendar"), wait(80), click(1260, 348),
+        self.mcp.batch(key("ctrl+2"), check("tab", "Calendar"), *day_view(),
+                       check("calendar_grid.by_title.A little time outside.locked", True),
+                       double_click(*calendar_event_point(13)),
                        check("dialog", "Event"), check("fields.source", "preview-home-calendar"),
+                       check("event_form.read_only", True),
                        check("event_access.update", False), check("event_access.delete", False), shot("calendar-read-only-event"),
-                       key("Escape"), check("dialog", None), double_click(700, 474), check("dialog", "Event"),
+                       key("Escape"), check("dialog", None), double_click(*EMPTY_SLOT), check("dialog", "Event"),
+                       check("event_form.read_only", False),
                        check("fields.source", "preview-calendar"), check("event_access.create", True), shot("calendar-writable-default"))
 
     def test_calendar_event_creation(self):
-        self.mcp.batch(key("ctrl+2"), check("tab", "Calendar"), wait(80), double_click(700, 474),
-                       check("dialog", "Event"), check("fields.all_day", "true"), shot("new-calendar-event"),
-                       wait(80), type_text("A real calendar flow"), check("fields.title", "A real calendar flow"),
-                       click(510, 677), check("dialog", None), check("events", 6), shot("saved-calendar-event"))
+        self.mcp.batch(key("ctrl+2"), check("tab", "Calendar"), wait(80), click(*NEW_EVENT),
+                       check("dialog", "Event"), check("event_form.all_day", True), shot("new-calendar-event"),
+                       click(*EVENT_TITLE), wait(80), type_text("A real calendar flow"),
+                       check("event_form.title", "A real calendar flow"),
+                       click(*EVENT_SAVE), check("dialog", None), check("events", 6), shot("saved-calendar-event"),
+                       *day_view(), double_click(*EMPTY_SLOT), check("dialog", "Event"),
+                       check("event_form.all_day", False), check("focused_input", "event-title"),
+                       type_text("A timed calendar flow"), click(*EVENT_SAVE), check("dialog", None),
+                       check("events", 7), check("calendar_grid.by_title.A timed calendar flow.title", "A timed calendar flow"),
+                       wait(150), shot("saved-timed-calendar-event"))
+
+    def test_calendar_views_switch_with_menu_and_keys(self):
+        self.mcp.batch(key("ctrl+2"), check("tab", "Calendar"), check("calendar_grid.view", "Week"), wait(150),
+                       shot("calendar-week"), key("d"), check("calendar_grid.view", "Day"),
+                       key("a"), check("calendar_grid.view", "Schedule"), wait(150), shot("calendar-schedule"),
+                       # M stays Move: it neither changes the view nor opens a dialog here.
+                       key("m"), wait(150), check("calendar_grid.view", "Schedule"), check("dialog", None),
+                       click(1072, 121), wait(250), shot("calendar-view-menu"), click(1072, 228),
+                       check("calendar_grid.view", "Month"), wait(150), shot("calendar-month"),
+                       click(402, 121), check("calendar_grid.outside_sync_window", False),
+                       # The whole year reaches outside the -90/+365 day sync window.
+                       key("y"), check("calendar_grid.view", "Year"),
+                       check("calendar_grid.outside_sync_window", True), wait(150), shot("calendar-outside-sync-window"),
+                       key("w"), check("calendar_grid.view", "Week"),
+                       check("calendar_grid.outside_sync_window", False))
+
+    def test_calendar_drag_reschedules_with_pending_projection(self):
+        started = self.mcp.call("desktop.start", held_provider_slots=True)
+        print(f"Calendar drag evidence: {started['artifacts']}", flush=True)
+        quiet = "calendar_grid.by_title.A quiet start"
+        x, y = calendar_event_point(9)
+        self.mcp.batch(key("ctrl+2"), check("tab", "Calendar"), *day_view(),
+                       check(quiet + ".when", fixture_when(9)), check(quiet + ".movable", True),
+                       drag(x, y, x, y + 96), check(quiet + ".when", fixture_when(11)),
+                       check("dialog", None), check("events", 5),
+                       check("calendar_actions.0.title", "A quiet start"),
+                       check("calendar_actions.0.acknowledged", False),
+                       check(quiet + ".emphasis", "Outlined"), check(quiet + ".movable", False),
+                       wait(150), shot("calendar-drag-pending"),
+                       # A second drag waits for the first change to finish. The
+                       # pending-change row above the grid moves it down 33 px.
+                       drag(x, y + 129, x, y + 225), wait(150), check(quiet + ".when", fixture_when(11)),
+                       check("dialog", None),
+                       key("ctrl+1"), check("tab", "Mail"), key("ctrl+2"), check("tab", "Calendar"),
+                       check(quiet + ".when", fixture_when(11)), check(quiet + ".emphasis", "Outlined"))
+        self.assertEqual(len(self.mcp.call("desktop.state")["calendar_actions"]), 1)
+
+    def test_calendar_read_only_drag_is_refused(self):
+        self.mcp.call("desktop.start", readonly_calendars=True)
+        outside = "calendar_grid.by_title.A little time outside"
+        x, y = calendar_event_point(13)
+        self.mcp.batch(key("ctrl+2"), check("tab", "Calendar"), *day_view(),
+                       check(outside + ".when", fixture_when(13)), check(outside + ".locked", True),
+                       drag(x, y, x, y + 96), wait(250), check(outside + ".when", fixture_when(13)),
+                       check("calendar_actions", []), check("dialog", None),
+                       click(x, y), check("calendar_grid.selected.title", "A little time outside"),
+                       key("Delete"), wait(150), check("events", 5), check("calendar_actions", []),
+                       shot("calendar-read-only-drag-refused"))
+
+    def test_calendar_delete_key_removes_the_selected_event(self):
+        started = self.mcp.call("desktop.start", held_provider_slots=True)
+        print(f"Calendar grid delete evidence: {started['artifacts']}", flush=True)
+        self.mcp.batch(key("ctrl+2"), check("tab", "Calendar"), *day_view(),
+                       click(*calendar_event_point(9)), check("calendar_grid.selected.title", "A quiet start"),
+                       # A confirmation names the event; Escape and N keep it.
+                       key("Delete"), check("dialog", "DeleteEvent"), wait(150), shot("calendar-delete-confirm-light"),
+                       key("Escape"), check("dialog", None), check("events", 5), check("calendar_actions", []),
+                       key("Delete"), check("dialog", "DeleteEvent"), key("n"), check("dialog", None),
+                       check("events", 5), check("calendar_actions", []),
+                       key("Delete"), check("dialog", "DeleteEvent"), key("Return"), check("dialog", None),
+                       check("events", 4), check("calendar_actions.0.deleting", True),
+                       check("calendar_actions.0.acknowledged", False), wait(150), shot("calendar-grid-delete-pending"))
+        state = self.mcp.call("desktop.state")
+        self.assertNotIn("A quiet start", state["calendar_grid"]["by_title"])
+        self.assertIn("A little time outside", state["calendar_grid"]["by_title"])
+
+    def test_calendar_layouts_dark_and_compact(self):
+        self.mcp.call("desktop.start", width=900, height=640)
+        self.mcp.batch(key("ctrl+comma"), check("tab", "Preferences"), click(563, 366), check("dark", True),
+                       key("ctrl+2"), check("tab", "Calendar"), wait(150), shot("calendar-week-dark-compact"),
+                       *day_view(), shot("calendar-day-dark-compact"),
+                       double_click(*calendar_event_point(9, compact=True)), check("dialog", "Event"),
+                       check("event_form.title", "A quiet start"), wait(150), shot("calendar-editor-dark-compact"),
+                       key("Escape"), check("dialog", None), check("calendar_grid.selected.title", "A quiet start"),
+                       key("Delete"), check("dialog", "DeleteEvent"), wait(150), shot("calendar-delete-confirm-dark-compact"),
+                       key("n"), check("dialog", None), check("events", 5),
+                       key("a"), check("calendar_grid.view", "Schedule"),
+                       wait(150), shot("calendar-schedule-dark-compact"))
+        self.mcp.call("desktop.start")
+        self.mcp.batch(key("ctrl+comma"), check("tab", "Preferences"), click(690, 366), check("dark", True),
+                       key("ctrl+2"), check("tab", "Calendar"), wait(150), shot("calendar-week-dark"),
+                       *day_view(), double_click(*calendar_event_point(9)), check("dialog", "Event"),
+                       wait(150), shot("calendar-editor-dark"), key("Escape"), check("dialog", None),
+                       key("Delete"), check("dialog", "DeleteEvent"), wait(150), shot("calendar-delete-confirm-dark"),
+                       click(*DELETE_KEEP), check("dialog", None), check("events", 5))
 
     def test_calendar_save_projects_while_provider_capacity_is_held(self):
         started = self.mcp.call("desktop.start", held_provider_slots=True)
         print(f"Calendar immediate feedback evidence: {started['artifacts']}", flush=True)
-        self.mcp.batch(key("ctrl+2"), check("tab", "Calendar"), wait(80), double_click(700, 474),
-                       check("dialog", "Event"), wait(80), type_text("Visible before the server"),
-                       click(510, 677), check("dialog", None), check("events", 6),
+        self.mcp.batch(key("ctrl+2"), check("tab", "Calendar"), wait(80), click(*NEW_EVENT),
+                       check("dialog", "Event"), click(*EVENT_TITLE), wait(80), type_text("Visible before the server"),
+                       click(*EVENT_SAVE), check("dialog", None), check("events", 6),
                        check("calendar_actions.0.title", "Visible before the server"),
                        check("calendar_actions.0.acknowledged", False),
                        shot("calendar-pending-save"), key("ctrl+1"), check("tab", "Mail"),
@@ -7085,23 +7216,25 @@ class NativeFlows(unittest.TestCase):
                        check("events", 6), shot("calendar-pending-save-compact-dark"))
 
     def test_calendar_same_uid_in_different_calendars_edits_and_deletes_correct_event(self):
-        self.mcp.batch(key("ctrl+2"), check("tab", "Calendar"), wait(80),
-                       click(1260, 348), check("dialog", "Event"),
-                       check("fields.title", "A little time outside"), check("fields.source", "preview-home-calendar"),
-                       shot("calendar-duplicate-id-edit"), click(650, 313), key("ctrl+a"), type_text("More time outside"),
-                       click(510, 708), check("dialog", None), check("events", 5),
-                       click(1260, 348), check("dialog", "Event"), check("fields.title", "More time outside"),
-                       check("fields.source", "preview-home-calendar"), click(925, 708), check("dialog", None), check("events", 4),
-                       shot("calendar-scoped-deletion"), click(1260, 234), check("dialog", "Event"),
-                       check("fields.title", "A quiet start"), check("fields.source", "preview-calendar"),
+        outside, quiet = calendar_event_point(13), calendar_event_point(9)
+        self.mcp.batch(key("ctrl+2"), check("tab", "Calendar"), *day_view(),
+                       double_click(*outside), check("dialog", "Event"),
+                       check("event_form.title", "A little time outside"), check("fields.source", "preview-home-calendar"),
+                       shot("calendar-duplicate-id-edit"), click(*EVENT_TITLE), key("ctrl+a"), type_text("More time outside"),
+                       click(*EVENT_SAVE), check("dialog", None), check("events", 5),
+                       double_click(*outside), check("dialog", "Event"), check("event_form.title", "More time outside"),
+                       check("fields.source", "preview-home-calendar"), click(*EVENT_DELETE), check("dialog", "DeleteEvent"),
+                       key("y"), check("dialog", None), check("events", 4),
+                       shot("calendar-scoped-deletion"), double_click(*quiet), check("dialog", "Event"),
+                       check("event_form.title", "A quiet start"), check("fields.source", "preview-calendar"),
                        key("Escape"), check("dialog", None))
 
     def test_calendar_queued_save_survives_close_and_crash_with_provider_capacity_held(self):
         started = self.mcp.call("desktop.start", held_provider_slots=True, persistent=True)
         print(f"Calendar durable admission evidence: {started['artifacts']}", flush=True)
-        self.mcp.batch(key("ctrl+2"), check("tab", "Calendar"), wait(80), double_click(700, 474),
-                       check("dialog", "Event"), wait(80), type_text("Retained across restart"),
-                       click(510, 677), check("dialog", None), check("events", 6),
+        self.mcp.batch(key("ctrl+2"), check("tab", "Calendar"), *day_view(), double_click(*EMPTY_SLOT),
+                       check("dialog", "Event"), check("focused_input", "event-title"), type_text("Retained across restart"),
+                       click(*EVENT_SAVE), check("dialog", None), check("events", 6),
                        check("calendar_actions.0.admitted", True), check("calendar_actions.0.status", "queued"),
                        shot("calendar-durable-queued"))
         self.mcp.call("desktop.restart")
@@ -7116,10 +7249,14 @@ class NativeFlows(unittest.TestCase):
     def test_calendar_delete_projects_while_provider_capacity_is_held(self):
         started = self.mcp.call("desktop.start", held_provider_slots=True)
         print(f"Calendar immediate delete evidence: {started['artifacts']}", flush=True)
-        self.mcp.batch(key("ctrl+2"), check("tab", "Calendar"), wait(80),
-                       click(1260, 348), check("dialog", "Event"),
-                       check("fields.title", "A little time outside"),
-                       click(925, 708), check("dialog", None), check("events", 4),
+        self.mcp.batch(key("ctrl+2"), check("tab", "Calendar"), *day_view(),
+                       double_click(*calendar_event_point(13)), check("dialog", "Event"),
+                       check("event_form.title", "A little time outside"),
+                       # Keep event returns to the form; the confirmation's own button deletes.
+                       click(*EVENT_DELETE), check("dialog", "DeleteEvent"), wait(150), shot("calendar-delete-confirm-from-form"),
+                       key("Escape"), check("dialog", "Event"), check("event_form.title", "A little time outside"),
+                       check("calendar_actions", []), click(*EVENT_DELETE), check("dialog", "DeleteEvent"),
+                       click(*DELETE_CONFIRM), check("dialog", None), check("events", 4),
                        check("calendar_actions.0.deleting", True),
                        check("calendar_actions.0.acknowledged", False), shot("calendar-pending-delete"),
                        key("ctrl+1"), check("tab", "Mail"), key("ctrl+2"), check("tab", "Calendar"),
@@ -7127,9 +7264,9 @@ class NativeFlows(unittest.TestCase):
 
     def test_calendar_authentication_wait_survives_restart_with_visible_recovery(self):
         started = self.mcp.call("desktop.start", held_provider_slots=True, persistent=True)
-        self.mcp.batch(key("ctrl+2"), check("tab", "Calendar"), wait(80), double_click(700, 474),
-                       check("dialog", "Event"), wait(80), type_text("Waiting for reconnect"),
-                       click(510, 677), check("dialog", None), check("calendar_actions.0.admitted", True))
+        self.mcp.batch(key("ctrl+2"), check("tab", "Calendar"), *day_view(), double_click(*EMPTY_SLOT),
+                       check("dialog", "Event"), check("focused_input", "event-title"), type_text("Waiting for reconnect"),
+                       click(*EVENT_SAVE), check("dialog", None), check("calendar_actions.0.admitted", True))
         self.mcp.call("desktop.close")
         database = Path(started["artifacts"]) / "fixture.sqlite"
         with sqlite3.connect(database) as cache:
@@ -7214,8 +7351,12 @@ class NativeFlows(unittest.TestCase):
 
     def test_empty_calendar_offers_connection(self):
         self.mcp.call("desktop.start", empty_calendars=True)
-        self.mcp.batch(key("ctrl+2"), check("tab", "Calendar"), wait(80), double_click(700, 474),
-                       check("dialog", "Event"), check("calendar_connected", False), shot("empty-calendar-event"))
+        # Without a calendar that accepts events the grid offers no new ones; the
+        # visible New event button explains how to connect one.
+        self.mcp.batch(key("ctrl+2"), check("tab", "Calendar"), wait(80), check("calendar_grid.create", False),
+                       double_click(700, 474), wait(150), check("dialog", None),
+                       click(*NEW_EVENT), check("dialog", "Event"), check("calendar_connected", False),
+                       shot("empty-calendar-event"))
 
     def test_reply_history_sender_attachments_and_image_exceptions(self):
         for index, x in enumerate([1115, 1218, 1324]):

@@ -90,6 +90,8 @@ do not sleep for a fixed time: `expect("dialog", "Move")` reads the same
 observation the native harness writes to its state file and waits with the
 shared hang deadline. Performance checks have their own fixed budgets.
 
+[icedwright tests](icedwright.md) are a third layer: the same fixture program on a virtual clock, with controls found by role and name.
+
 ## What belongs here
 
 Scenarios whose value is in UI logic: preferences and their saves, settings

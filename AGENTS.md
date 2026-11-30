@@ -382,6 +382,11 @@ pickers, tray, badges, printing and timing stay native. Do not commit pixel
 hashes: iced loads host fallback fonts. See
 [the simulator guide](docs/agents/simulator-tests.md).
 
+icedwright scenarios (`tests/calendar_icedwright.rs`) run `shep::ui::fixture_program`
+on a virtual clock and find annotated controls by role and name; run them with
+`cargo nextest run --all-features --run-ignored only --test calendar_icedwright`.
+See [the icedwright page](docs/agents/icedwright.md).
+
 Read the repository skill [`.agents/skills/shep-e2e/SKILL.md`](.agents/skills/shep-e2e/SKILL.md) for UI work. `scripts/mcp_harness.py` is a stdio MCP server using JSON-RPC and real X11 input. Tools: `desktop.start`, `desktop.batch`, `desktop.state`, `desktop.screenshot`, `desktop.stop`.
 
 Prefer batches of related clicks, drags, typing, shortcuts, short waits, state assertions and screenshots. Batches stop at the first error and save a failure screenshot. Use `wait_for` for asynchronous state transitions; fixed waits are only for visual settling or explicitly timing a scenario. A wait is at most 2 seconds, with at most 10 seconds of explicit waits in a batch.
@@ -915,7 +920,18 @@ Ctrl+click (Command+click also works on macOS) toggles account-scoped folders in
 
 Inbox right-click actions retain the clicked message identity. Reply/move/export wait for that message's body, and navigation cancels the pending action; late body results must never open an editor for another message. Escape/outside click dismisses the menu; Shift+F10 opens it for the selected message, with arrow/Enter navigation. Only icon controls show tooltips, optionally including the primary remapped key. Preferences can disable all tooltips or only shortcut hints. Flagged buttons use the theme's red outline in both inbox and reader.
 
-Contacts has its own Preferences tab; image policy and exceptions remain under Privacy. The Calendar view omits the redundant breadcrumb/footer and uses a refresh icon. Native calendar tests must follow its actual new event/agenda positions.
+Contacts has its own Preferences tab; image policy and exceptions remain under Privacy. The Calendar view omits the redundant breadcrumb/footer and uses a refresh icon.
+
+The Calendar tab uses the iced-cube calendar (`ui/calendar_grid.rs`) and event
+form; `ui/calendar_view.rs` purely maps projected events to entries with stable
+ids from their scoped key, per-calendar colours (`palette::CALENDAR_COLOURS`)
+and per-entry move/remove permissions (recurring CalDAV instances locked,
+events with an unfinished change immovable). The grid runs with proposals on: answer
+`Output::Proposed` with `Event::Discard`, then admit through
+`begin_calendar_action`; never treat `Output::Changed` as a commit. Calendar
+keys apply only on the Calendar tab without a dialog, and drop letter chords
+Shep binds (`M` stays Move). Native tests switch views by key (`d` for Day)
+before clicking fixed hour rows; the week view's column depends on the weekday.
 
 The native functional suite includes combined folder selection, account collapse, long labels, sidebar/window resizing, Contacts/save toast and inbox context actions in light/dark/compact layouts. The harness accepts `hover`, native `resize`, and `click`/`double_click` with `button` and optional modifiers; release held modifiers even if input fails. Schema and implementation must agree. Window persistence additionally has a real SQLite reopen test, and UI tests cover close-before-debounce, failed saves, stale acknowledgments and a full persistence queue.
 

@@ -48,6 +48,24 @@ impl State {
         !self.pending.is_empty()
     }
 
+    /// How each projected event's unfinished change shows on the grid.
+    pub fn marks(&self) -> HashMap<String, super::calendar_view::Mark> {
+        use super::calendar_view::Mark;
+        self.pending
+            .values()
+            .filter(|change| change.projection.is_visible() && !change.deleting)
+            .map(|change| {
+                let attention = change.error.is_some() || change.projection.needs_review();
+                let mark = if attention {
+                    Mark::Attention
+                } else {
+                    Mark::Pending
+                };
+                (change.event.key(), mark)
+            })
+            .collect()
+    }
+
     pub fn owns_source(&self, source: &str) -> bool {
         self.pending
             .values()
@@ -352,6 +370,7 @@ impl App {
             }
         }
         self.events = Arc::new(events);
+        self.refresh_calendar_grid();
     }
 
     pub(super) fn calendar_action_finished(&mut self, request: u64, result: CalendarActionResult) {

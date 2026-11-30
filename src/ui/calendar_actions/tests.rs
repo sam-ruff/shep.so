@@ -96,15 +96,17 @@ async fn newer_calendar_intent_survives_old_rejection_and_editor_is_retained() {
     app.calendar_actions.base = Arc::new(vec![event("Original")]);
     app.remember_calendar_job(Arc::new(durable("one", "First", "running", 1)));
     app.remember_calendar_job(Arc::new(durable("two", "Newer", "queued", 2)));
-    app.dialog = Some(Dialog::Event);
-    app.fields.insert("title", "Still editing".into());
+    app.open(Dialog::Event);
+    let _ = app.handle(Message::EventEditor(editor::Event::Title(
+        "Still editing".into(),
+    )));
     app.calendar_job_update(
         "one".into(),
         Ok(Arc::new(durable("one", "First", "rejected", 3))),
     );
     assert_eq!(app.events.len(), 1);
     assert_eq!(app.events[0].title, "Newer");
-    assert_eq!(app.field("title"), "Still editing");
+    assert_eq!(app.event_title(), "Still editing");
     assert_eq!(app.dialog, Some(Dialog::Event));
 }
 
@@ -151,14 +153,16 @@ async fn calendar_save_paints_before_receipt_and_late_rejection_keeps_newer_edit
     let Command::AdmitCalendarAction(request, _, _, false) = commands.try_recv().unwrap() else {
         panic!("expected save")
     };
-    app.dialog = Some(Dialog::Event);
-    app.fields.insert("title", "Newer editor text".into());
+    app.open(Dialog::Event);
+    let _ = app.handle(Message::EventEditor(editor::Event::Title(
+        "Newer editor text".into(),
+    )));
     app.calendar_action_finished(
         request,
         CalendarActionResult::Rejected("Permission changed".into()),
     );
     assert_eq!(app.events[0].title, "Original");
-    assert_eq!(app.field("title"), "Newer editor text");
+    assert_eq!(app.event_title(), "Newer editor text");
     assert_eq!(app.dialog, Some(Dialog::Event));
     assert_eq!(
         app.calendar_recovery_event(&event("").key()).unwrap().title,
@@ -501,7 +505,9 @@ async fn rejected_new_caldav_event_reopens_as_editable_creation_with_the_same_id
     let _ = app.handle(Message::EditEvent(original.key()));
     assert!(app.event_access().update);
     assert!(!app.event_access().delete);
-    app.fields.insert("title", "Edited new event".into());
+    let _ = app.handle(Message::EventEditor(editor::Event::Title(
+        "Edited new event".into(),
+    )));
     let _ = app.handle(Message::SaveEvent);
     let Command::AdmitCalendarAction(_, _, submitted, false) = commands.try_recv().unwrap() else {
         panic!("expected retry")

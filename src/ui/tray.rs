@@ -60,7 +60,7 @@ impl App {
         (app, Task::batch([initial, opening]))
     }
 
-    fn open_main_window(&mut self) -> Task<Message> {
+    pub(super) fn open_main_window(&mut self) -> Task<Message> {
         self.tray.hidden = false;
         if let Some(window) = self.tray.window {
             return iced::window::minimize(window, false).chain(iced::window::gain_focus(window));

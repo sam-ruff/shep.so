@@ -406,6 +406,27 @@ impl Harness {
         self.settle().await;
     }
 
+    /// Two presses without settling in between, like xdotool's double click.
+    pub async fn double_click_at(&mut self, x: f32, y: f32) {
+        use iced::mouse::{Button, Event};
+        self.move_to(Point::new(x, y));
+        for _ in 0..2 {
+            self.deliver(iced::Event::Mouse(Event::ButtonPressed(Button::Left)));
+            self.deliver(iced::Event::Mouse(Event::ButtonReleased(Button::Left)));
+        }
+        self.settle().await;
+    }
+
+    /// Fixture setup, like `desktop.start(readonly_calendars=true)`.
+    pub fn set_calendar_access(&mut self, id: &str, access: crate::model::CalendarAccess) {
+        let workspace = Arc::make_mut(&mut self.app.workspace);
+        for source in workspace.calendars.iter_mut().filter(|s| s.id == id) {
+            source.access = access;
+        }
+        self.app.sync_calendar_grid();
+        self.redraw();
+    }
+
     async fn press_button(&mut self, position: Point, button: iced::mouse::Button) {
         self.move_to(position);
         self.deliver(iced::Event::Mouse(iced::mouse::Event::ButtonPressed(

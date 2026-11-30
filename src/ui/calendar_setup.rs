@@ -233,94 +233,29 @@ impl App {
         }
         form.into()
     }
+    /// What the open event dialog may do, using the calendar it has chosen.
     pub(super) fn event_access(&self) -> CalendarAccess {
-        let Some(source) = self
-            .workspace
-            .calendars
-            .iter()
-            .find(|s| s.id == self.field("source"))
-        else {
+        self.access_in(self.field("source"), self.editing_event.as_ref())
+    }
+    /// What may be done to an existing event in its own calendar.
+    pub(super) fn event_access_for(&self, event: &CalendarEvent) -> CalendarAccess {
+        self.access_in(&event.source_id, Some(event))
+    }
+    fn access_in(&self, source: &str, event: Option<&CalendarEvent>) -> CalendarAccess {
+        let Some(source) = self.workspace.calendars.iter().find(|s| s.id == source) else {
             return CalendarAccess::READ_ONLY;
         };
-        if self
-            .editing_event
-            .as_ref()
-            .is_some_and(|event| self.calendar_rejected_create(event))
-        {
+        if event.is_some_and(|event| self.calendar_rejected_create(event)) {
             return CalendarAccess {
                 create: source.access.create,
                 update: source.access.create,
                 delete: false,
             };
         }
-        if self
-            .editing_event
-            .as_ref()
-            .is_some_and(|event| source.kind == CalendarKind::CalDav && event.remote_url.is_none())
-        {
+        if event.is_some_and(|event| calendar_view::recurring_instance(Some(source), event)) {
             return CalendarAccess::READ_ONLY;
         }
         source.access
-    }
-    pub(super) fn read_only_event(&self) -> Element<'_, Message> {
-        let Some(event) = &self.editing_event else {
-            return space().into();
-        };
-        let source = self
-            .workspace
-            .calendars
-            .iter()
-            .find(|s| s.id == event.source_id);
-        let date = if event.all_day {
-            {
-                let last = (event.end - chrono::Duration::days(1)).date_naive();
-                if last == event.start.date_naive() {
-                    format!("{} · all day", event.start.format("%d %b %Y"))
-                } else {
-                    format!(
-                        "{} – {} · all day",
-                        event.start.format("%d %b %Y"),
-                        last.format("%d %b %Y")
-                    )
-                }
-            }
-        } else {
-            format!(
-                "{} – {}",
-                event
-                    .start
-                    .with_timezone(&chrono::Local)
-                    .format("%d %b %Y · %H:%M"),
-                event
-                    .end
-                    .with_timezone(&chrono::Local)
-                    .format("%d %b %Y · %H:%M")
-            )
-        };
-        let mut body = column![
-            text(&event.title).size(21).font(BOLD),
-            muted(source.map(|s| s.name.as_str()).unwrap_or("Calendar")),
-            text(date).size(13)
-        ]
-        .spacing(16);
-        if !event.location.is_empty() {
-            body = body.push(text(&event.location).size(13));
-        }
-        if !event.description.is_empty() {
-            body = body.push(text(&event.description).size(13));
-        }
-        body = body.push(
-            muted(if source.is_some_and(|s| s.access.read_only()) {
-                "Read-only calendar"
-            } else {
-                "Editing is not available for this event."
-            })
-            .size(12),
-        );
-        if self.event_access().delete {
-            body = body.push(action("Delete event", Message::DeleteEvent));
-        }
-        body.push(action("Close", Message::Close)).into()
     }
 }
 
@@ -357,10 +292,12 @@ mod tests {
         let request = app.calendar_setup.generation;
         app.calendar_setup.saving = Some(request);
         app.open(Dialog::Event);
-        let _ = app.handle(Message::Field("title", "Keep this event".into()));
+        let _ = app.handle(Message::EventEditor(editor::Event::Title(
+            "Keep this event".into(),
+        )));
         app.calendars_connected(request, Ok(()));
         assert_eq!(app.dialog, Some(Dialog::Event));
-        assert_eq!(app.field("title"), "Keep this event");
+        assert_eq!(app.event_title(), "Keep this event");
         assert!(app.calendar_setup.saving.is_none());
     }
 }

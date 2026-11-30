@@ -446,11 +446,13 @@ mod tests {
         app.removal_admitted(3, "another attempt".into(), Ok(job.clone()));
         assert_eq!(app.removal.removing, Some(3));
         app.open(Dialog::Event);
-        let _ = app.handle(Message::Field("title", "New editor".into()));
+        let _ = app.handle(Message::EventEditor(editor::Event::Title(
+            "New editor".into(),
+        )));
         app.removal_admitted(3, job.id.clone(), Ok(job.clone()));
         assert!(app.removal.removing.is_none());
         assert_eq!(app.dialog, Some(Dialog::Event));
-        assert_eq!(app.field("title"), "New editor");
+        assert_eq!(app.event_title(), "New editor");
         assert_eq!(app.workspace.removals.len(), 1);
         assert!(app.events.is_empty());
         let _ = app.handle(Message::Backend(Event::Calendar(0, old_events)));
@@ -513,10 +515,12 @@ mod tests {
         assert_eq!(app.removal.preview.as_ref().unwrap().target.id, "work");
         app.removal.removing = Some(request);
         app.open(Dialog::Event);
-        let _ = app.handle(Message::Field("title", "Keep this editor".into()));
+        let _ = app.handle(Message::EventEditor(editor::Event::Title(
+            "Keep this editor".into(),
+        )));
         app.connection_removed(request, Ok(0));
         assert_eq!(app.dialog, Some(Dialog::Event));
-        assert_eq!(app.field("title"), "Keep this editor");
+        assert_eq!(app.event_title(), "Keep this editor");
         assert!(app.removal.removing.is_none());
     }
     #[tokio::test]

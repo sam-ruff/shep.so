@@ -15,7 +15,7 @@ concurrency:
 
 env:
   CARGO_BUILD_JOBS: '4'
-  RUSTUP_TOOLCHAIN: '1.96.0'
+  RUSTUP_TOOLCHAIN: '1.98.1'
 
 jobs:
   plan:

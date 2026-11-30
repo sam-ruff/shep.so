@@ -370,10 +370,12 @@ fn sent_ack_cannot_close_another_dialog_or_clear_newer_text() {
     assert!(app.compose_visible());
     assert!(app.dialog.is_none());
     app.open(Dialog::Event);
-    app.fields.insert("title", "Calendar edit".into());
+    let _ = app.handle(Message::EventEditor(editor::Event::Title(
+        "Calendar edit".into(),
+    )));
     let _ = app.handle(Message::Backend(Event::Sent("current".into(), 2)));
     assert_eq!(app.dialog, Some(Dialog::Event));
-    assert_eq!(app.field("title"), "Calendar edit");
+    assert_eq!(app.event_title(), "Calendar edit");
 }
 
 #[test]
@@ -432,7 +434,9 @@ fn discard_acknowledgment_never_clears_another_editor() {
     app.load_draft(draft("current"));
     app.review_discard_draft("current".into());
     app.open(Dialog::Event);
-    app.fields.insert("title", "Keep this event".into());
+    let _ = app.handle(Message::EventEditor(editor::Event::Title(
+        "Keep this event".into(),
+    )));
     app.draft_deleted(
         "current".into(),
         Ok(Arc::new(DraftState {
@@ -441,7 +445,7 @@ fn discard_acknowledgment_never_clears_another_editor() {
         })),
     );
     assert_eq!(app.dialog, Some(Dialog::Event));
-    assert_eq!(app.field("title"), "Keep this event");
+    assert_eq!(app.event_title(), "Keep this event");
 }
 
 #[test]
@@ -589,7 +593,9 @@ fn independent_dialog_fields_cannot_replace_draft_recipients_or_cancel_autosave(
     app.composer.current.dirty = Some(Instant::now() - std::time::Duration::from_secs(2));
     app.open(Dialog::Event);
     let _ = app.handle(Message::Field("subject", "Other form".into()));
-    let _ = app.handle(Message::Field("title", "Calendar title".into()));
+    let _ = app.handle(Message::EventEditor(editor::Event::Title(
+        "Calendar title".into(),
+    )));
     let _ = app.handle(Message::Tick);
     let Command::AutoSaveDraft(saved) = queue.try_recv().unwrap() else {
         panic!("The draft must save even when another form is visible");
@@ -606,7 +612,7 @@ fn independent_dialog_fields_cannot_replace_draft_recipients_or_cancel_autosave(
     let _ = app.draft_saved("current".into(), revision, Err("Disk full".into()));
     assert!(app.composer.current.dirty.is_some());
     assert_eq!(app.dialog, Some(Dialog::Event));
-    assert_eq!(app.field("title"), "Calendar title");
+    assert_eq!(app.event_title(), "Calendar title");
     assert_eq!(app.field("subject"), "Other form");
     assert_eq!(app.current_draft().bcc, original.bcc);
 }
@@ -638,7 +644,9 @@ fn draft_submission_retires_hidden_session_without_clearing_another_form() {
     app.load_draft(draft("current"));
     app.composer.current.dirty = Some(Instant::now());
     app.open(Dialog::Event);
-    let _ = app.handle(Message::Field("title", "Keep this calendar edit".into()));
+    let _ = app.handle(Message::EventEditor(editor::Event::Title(
+        "Keep this calendar edit".into(),
+    )));
     let _ = app.handle(Message::Backend(Event::SubmissionQueued(
         "current".into(),
         1,
@@ -654,7 +662,7 @@ fn draft_submission_retires_hidden_session_without_clearing_another_form() {
     assert!(app.composer.current.draft.id.is_empty());
     assert!(app.composer.current.dirty.is_none());
     assert_eq!(app.dialog, Some(Dialog::Event));
-    assert_eq!(app.field("title"), "Keep this calendar edit");
+    assert_eq!(app.event_title(), "Keep this calendar edit");
     let _ = app.draft_saved("current".into(), 2, Err("Obsolete save".into()));
     assert!(app.composer.current.dirty.is_none());
 }
@@ -679,9 +687,11 @@ fn compose_field_changes_are_isolated_validated_and_blocked_while_sending() {
     assert_eq!(app.compose_field("to"), "friend@example.com");
     app.open(Dialog::Event);
     let _ = app.handle(Message::ComposeField("to", "late@example.test".into()));
-    let _ = app.handle(Message::Field("title", "Editable while sending".into()));
+    let _ = app.handle(Message::EventEditor(editor::Event::Title(
+        "Editable while sending".into(),
+    )));
     assert_eq!(app.compose_field("to"), "friend@example.com");
-    assert_eq!(app.field("title"), "Editable while sending");
+    assert_eq!(app.event_title(), "Editable while sending");
 }
 
 #[test]
