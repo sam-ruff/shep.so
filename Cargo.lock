@@ -7019,7 +7019,7 @@ dependencies = [
 
 [[package]]
 name = "shep"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ab_glyph",
  "aes-gcm 0.10.3",
@@ -7114,11 +7114,11 @@ dependencies = [
 
 [[package]]
 name = "shep-action-core"
-version = "1.0.0"
+version = "1.1.0"
 
 [[package]]
 name = "shep-calendar-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7148,7 +7148,7 @@ dependencies = [
 
 [[package]]
 name = "shep-mail-content"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ammonia",
  "anyhow",
@@ -7171,7 +7171,7 @@ dependencies = [
 
 [[package]]
 name = "shep-mail-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "async-imap",
@@ -7199,7 +7199,7 @@ dependencies = [
 
 [[package]]
 name = "shep-profile-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "aes-gcm 0.10.3",
  "base64 0.22.1",

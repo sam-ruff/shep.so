@@ -1,3 +1,17 @@
+# [1.1.0](https://github.com/sam-ruff/shep.so/compare/v1.0.0...v1.1.0) (2026-11-30)
+
+
+### Bug Fixes
+
+* **desktop:** render authored email table layouts like browsers ([fbe2d6d](https://github.com/sam-ruff/shep.so/commit/fbe2d6d7a6d6fc8ad3ae1dd0badd0a9489111775))
+* **mobile:** keep mail changes waiting while Android blocks the network ([342bd61](https://github.com/sam-ruff/shep.so/commit/342bd617a26119ef0f89800b30d205b654212736))
+* **release:** stamp and commit the calendar core version with the others ([3f2b4f8](https://github.com/sam-ruff/shep.so/commit/3f2b4f8b7d4554e417898cfd904353e3f595f80f))
+
+
+### Features
+
+* **calendar:** use the iced-cube calendar and event form ([2f43478](https://github.com/sam-ruff/shep.so/commit/2f434786ee8d7254811714ccd1162128546de18d))
+
 # 1.0.0 (2026-11-11)
 
 
