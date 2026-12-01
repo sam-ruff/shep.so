@@ -1,5 +1,17 @@
 # Completion audit
 
+## Desktop window restore on Wayland, 1 December 2026
+
+Restoring the saved window size at startup no longer leaves the first window
+drawn at the old size and stretched into the new one. `vendor/iced_winit`
+feeds a size that winit applies immediately (Wayland only) through iced's
+normal resize path. Checked by hand on a GNOME Wayland session with an isolated
+persistent fixture: the old build stayed at 1440x920 after applying a saved
+1000x700, the patched build follows every applied size. The two saved native
+window-resize scenarios pass on X11. Limitation: a compositor configure already
+in flight can still revert the restored size to the default, which is then
+saved; the X11 harness cannot reproduce either Wayland path.
+
 ## Mobile reply original and portable default, 6 October 2026 (#30)
 
 Reply and Reply all now retain an immutable original separately from typed text,

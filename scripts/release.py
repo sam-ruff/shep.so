@@ -42,6 +42,7 @@ CONTENTS = (
     "assets/launcher.png", "assets/shepherd-symbolic.svg", "assets/shepherd-light.svg",
     "assets/shepherd-tray.svg", "vendor/shep-html-pixbuf/LICENSE", "vendor/shep-html-pixbuf/UPSTREAM.md",
     "vendor/iced_tiny_skia/LICENSE", "vendor/iced_tiny_skia/README.shep.md",
+    "vendor/iced_winit/LICENSE", "vendor/iced_winit/README.shep.md",
     "vendor/litehtml-sys/LICENSE", "vendor/litehtml-sys/README.shep.md",
     "vendor/litehtml-sys/vendor/litehtml/LICENSE", "vendor/litehtml-sys/vendor/litehtml/src/gumbo/LICENSE",
 )

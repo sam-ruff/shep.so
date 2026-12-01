@@ -128,6 +128,7 @@ curl = { path = "vendor/curl" }
 libsqlite3-sys = { path = "vendor/libsqlite3-sys" }
 litehtml-sys = { path = "vendor/litehtml-sys" }
 iced_tiny_skia = { path = "vendor/iced_tiny_skia" }
+iced_winit = { path = "vendor/iced_winit" }
 
 [[bench]]
 name = "responsiveness"

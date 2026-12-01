@@ -84,7 +84,7 @@ impl Signal {
         let previous = self
             .0
             .requested
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |value| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |value| {
                 (value < CLOSING - 1).then_some(value + 1)
             })
             .ok()?;
