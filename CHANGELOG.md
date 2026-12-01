@@ -1,3 +1,10 @@
+## [1.1.1](https://github.com/sam-ruff/shep.so/compare/v1.1.0...v1.1.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **mail:** keep unconfirmed moves visible and let their recovery run ([bf3c124](https://github.com/sam-ruff/shep.so/commit/bf3c124a2ef097c88a7f4059f1110039ce66ef49))
+
 # [1.1.0](https://github.com/sam-ruff/shep.so/compare/v1.0.0...v1.1.0) (2026-11-30)
 
 

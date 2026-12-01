@@ -2337,11 +2337,11 @@ dependencies = [
 
 [[package]]
 name = "shep-action-core"
-version = "1.1.0"
+version = "1.1.1"
 
 [[package]]
 name = "shep-calendar-core"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2360,7 +2360,7 @@ dependencies = [
 
 [[package]]
 name = "shep-mail-content"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "ammonia",
  "anyhow",
@@ -2383,7 +2383,7 @@ dependencies = [
 
 [[package]]
 name = "shep-mail-core"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anyhow",
  "async-imap",
@@ -2408,7 +2408,7 @@ dependencies = [
 
 [[package]]
 name = "shep-profile-core"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "fs2",
  "reqwest",
