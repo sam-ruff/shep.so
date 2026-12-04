@@ -83,7 +83,7 @@ jobs:
       - name: Install test tooling
         run: |
           # The tests save review screenshots as WebP through Pillow; the pool image has no pip.
-          python3 -c 'import PIL' || bash scripts/ci-apt-install.sh python3-pil
+          python3 -c 'import PIL' || bash "$GITHUB_WORKSPACE/scripts/ci-apt-install.sh" python3-pil
           npx playwright install --with-deps chromium
 
       - name: Playwright (Chromium)

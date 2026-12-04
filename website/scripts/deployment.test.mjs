@@ -69,3 +69,13 @@ test('CI builds the demo through the image stage and serves it with a trailing s
   assert.match(nginx, /location ~ \^\/demo\(\/app\)\?\$ \{\n\s+return 301 \$uri\/;/);
   assert.match(nginx, /absolute_redirect off;/);
 });
+
+test('repository scripts resolve from the workspace root, not the website directory', () => {
+  const workflow = read('.github/workflows/website.yml');
+  const calls = [...workflow.matchAll(/bash ("\$GITHUB_WORKSPACE\/)?(scripts\/[\w.-]+)/g)];
+  assert.ok(calls.length > 0);
+  for (const [call, root, path] of calls) {
+    assert.ok(root, `${call} runs from website/, so it must be rooted at $GITHUB_WORKSPACE`);
+    assert.doesNotThrow(() => read(path), path);
+  }
+});
