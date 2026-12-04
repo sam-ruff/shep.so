@@ -449,7 +449,7 @@ impl Replica {
 
     pub async fn close(self) -> anyhow::Result<()> {
         self.history.close().await?;
-        Ok(())
+        self.journal.close().await
     }
 }
 

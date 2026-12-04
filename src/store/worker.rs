@@ -20,6 +20,7 @@ struct Owner {
 
 pub(crate) struct Worker {
     commands: mpsc::Sender<Job>,
+    closed: oneshot::Receiver<()>,
 }
 
 pub(super) struct Lease {
@@ -62,6 +63,7 @@ impl Worker {
         guard: Option<Arc<crate::cache_cipher::ownership::Guard>>,
     ) -> anyhow::Result<Self> {
         let (commands, mut input) = mpsc::channel::<Job>(CAPACITY);
+        let (signal, closed) = oneshot::channel();
         // Bundle resources before spawning so failure to create the thread
         // follows the same connection-before-scratch drop order as normal exit.
         let mut owner = Owner {
@@ -76,9 +78,25 @@ impl Worker {
                 while let Some(job) = input.blocking_recv() {
                     job(&mut owner);
                 }
+                drop(owner);
+                let _ = signal.send(());
             })
             .context("Could not start the local database worker")?;
-        Ok(Self { commands })
+        Ok(Self { commands, closed })
+    }
+
+    /// Releases the worker at once; the future resolves after the accepted jobs
+    /// drain and the connection is closed. SQLite can refuse to open a WAL
+    /// database, without consulting the busy handler, while its last
+    /// connection is still closing.
+    pub fn close(self) -> impl Future<Output = anyhow::Result<()>> + Send + 'static {
+        let Self { commands, closed } = self;
+        drop(commands);
+        async move {
+            closed
+                .await
+                .context("The local database worker stopped unexpectedly")
+        }
     }
 
     async fn request<T: Send + 'static>(

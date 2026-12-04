@@ -48,6 +48,18 @@ impl Journal {
             guard,
         )?)))
     }
+    /// Releases this handle at once. For the last handle the future also waits
+    /// until the file is closed, so the journal can be reopened straight away.
+    #[cfg(test)]
+    pub fn close(self) -> impl Future<Output = anyhow::Result<()>> + Send + 'static {
+        let closing = Arc::into_inner(self.0).map(crate::store::worker::Worker::close);
+        async move {
+            match closing {
+                Some(closing) => closing.await,
+                None => Ok(()),
+            }
+        }
+    }
     async fn run<T: Send + 'static>(
         &self,
         job: impl FnOnce(&mut Connection) -> anyhow::Result<T> + Send + 'static,
@@ -183,7 +195,7 @@ mod tests {
             .unwrap();
         prepared.session = Some("fictional-private-upload-session".into());
         journal.checkpoint(&target, &prepared).await.unwrap();
-        drop(journal);
+        journal.close().await.unwrap();
         assert!(Journal::open(Some(&path)).is_err());
         assert!(
             Journal::open_encrypted(&path, &crate::cache_cipher::Key::generate().unwrap()).is_err()
@@ -193,7 +205,7 @@ mod tests {
         assert_eq!(pending.data, bytes);
         assert_eq!(pending.upload.session, prepared.session);
         reopened.committed(&target, "fixture").await.unwrap();
-        drop(reopened);
+        reopened.close().await.unwrap();
         let original = std::fs::read(&path).unwrap();
         for private in [
             bytes.as_slice(),
@@ -235,7 +247,7 @@ mod tests {
         assert!(journal.checkpoint(&target, &stale).await.is_err());
         assert!(journal.committed(&target, "other").await.is_err());
         journal.remove(&target, "first").await.unwrap();
-        drop(journal);
+        journal.close().await.unwrap();
         let reopened = Journal::open(Some(&path)).unwrap();
         let pending = reopened.pending(&target).await.unwrap().unwrap();
         assert_eq!(pending.upload.session.as_deref(), Some("persisted-session"));

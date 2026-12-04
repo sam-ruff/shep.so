@@ -45,6 +45,17 @@ impl Journal {
     pub fn open_encrypted(path: &Path, key: Arc<crate::cache_cipher::Key>) -> anyhow::Result<Self> {
         Self::from_connection(key.open(path, rusqlite::OpenFlags::default())?, Some(key))
     }
+    /// Releases this handle at once. For the last handle the future also waits
+    /// until the file is closed, so the journal can be reopened straight away.
+    pub fn close(self) -> impl Future<Output = anyhow::Result<()>> + Send + 'static {
+        let closing = Arc::into_inner(self.worker).map(Worker::close);
+        async move {
+            match closing {
+                Some(closing) => closing.await,
+                None => Ok(()),
+            }
+        }
+    }
     pub(crate) fn connections(&self) -> shep_profile_core::history::ConnectionFactory {
         crate::cache_cipher::profile_connections(self.key.clone())
     }

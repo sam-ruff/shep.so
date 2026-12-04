@@ -304,7 +304,7 @@ async fn profile_drive_recovers_lost_reply_after_restart_without_a_new_upload_id
     .await;
     assert!(session(&first).upload(&durable).await.is_err());
     first.finish().await;
-    drop(journal);
+    journal.close().await.unwrap();
     let journal = journal::Journal::open(Some(&path)).unwrap();
     let durable = journal
         .load(&binding(), upload.remote.key)

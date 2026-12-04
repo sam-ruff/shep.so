@@ -81,7 +81,7 @@ async fn drive_reserves_one_appdata_id_and_recovers_a_partially_received_chunk()
             .iter()
             .all(|request| request.headers["authorization"] == "Bearer fixture-token")
     );
-    drop(journal);
+    journal.close().await.unwrap();
     let reopened = journal::Journal::open(Some(&path))
         .unwrap()
         .pending(&target)
@@ -120,19 +120,17 @@ async fn drive_resumes_the_same_persisted_archive_after_an_app_restart() {
             .await
             .unwrap();
         let http = test_http::client();
+        let checkpoint = journal::Checkpoint {
+            journal,
+            target: target.clone(),
+        };
         assert!(
             api(&http, &server)
-                .upload(
-                    &mut upload,
-                    &data,
-                    &journal::Checkpoint {
-                        journal,
-                        target: target.clone()
-                    }
-                )
+                .upload(&mut upload, &data, &checkpoint)
                 .await
                 .is_err()
         );
+        checkpoint.journal.close().await.unwrap();
     }
     let reopened = journal::Journal::open(Some(&path)).unwrap();
     let mut pending = reopened.pending(&target).await.unwrap().unwrap();

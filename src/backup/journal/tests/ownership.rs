@@ -45,7 +45,7 @@ async fn backup_journal_bounded_admission_retains_ordered_sessions_after_observe
     assert_eq!(pending.upload.session.as_deref(), Some("session-31"));
     assert_eq!(pending.data, b"immutable ciphertext");
     assert!(!pending.committed);
-    drop(journal);
+    journal.close().await.unwrap();
     let reopened = Journal::open(Some(&path)).unwrap();
     assert_eq!(
         reopened
@@ -95,9 +95,10 @@ async fn backup_journal_last_handle_close_drains_reserved_copy_and_commit_receip
     }));
     assert!(poll!(barrier.as_mut()).is_pending());
     drop(barrier);
-    drop(journal);
+    let closed = journal.close();
     release.send(()).unwrap();
     observed.await.unwrap();
+    closed.await.unwrap();
     let reopened = Journal::open(Some(&path)).unwrap();
     let pending = reopened.pending(&target).await.unwrap().unwrap();
     assert_eq!(pending.upload.id, "reserved");

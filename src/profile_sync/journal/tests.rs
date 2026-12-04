@@ -20,7 +20,7 @@ async fn profile_journal_keeps_first_reservation_and_scopes_identity_across_reop
     duplicate.remote.size = record.bytes.len() as u64;
     duplicate.record = record;
     assert!(first.prepare(duplicate).await.is_err());
-    drop(first);
+    first.close().await.unwrap();
     let reopened = Journal::open(Some(&path)).unwrap();
     let saved = reopened
         .load(&binding(), upload.remote.key)

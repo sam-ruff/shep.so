@@ -220,3 +220,32 @@ async fn worker_failure_rejects_pending_and_new_requests() {
     assert!(pending.await.is_err());
     assert!(worker.run(|_| Ok(())).await.is_err());
 }
+
+#[tokio::test]
+async fn close_drains_accepted_writes_and_resolves_after_the_connection_is_closed() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("closing.sqlite");
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE saved(value INTEGER NOT NULL)")
+        .unwrap();
+    let worker = Worker::new(connection).unwrap();
+    let (release, held) = oneshot::channel();
+    let mut save = Box::pin(worker.run(move |connection| {
+        held.blocking_recv().unwrap();
+        connection.execute("INSERT INTO saved VALUES(7)", [])?;
+        Ok(())
+    }));
+    assert!(poll!(save.as_mut()).is_pending());
+    drop(save);
+    let closed = worker.close();
+    release.send(()).unwrap();
+    closed.await.unwrap();
+    // The last WAL connection removes its log as it closes.
+    assert!(!directory.path().join("closing.sqlite-wal").exists());
+    let reopened = Connection::open(&path).unwrap();
+    let saved: i64 = reopened
+        .query_row("SELECT value FROM saved", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(saved, 7);
+}
