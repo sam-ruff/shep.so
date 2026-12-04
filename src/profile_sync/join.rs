@@ -268,12 +268,22 @@ pub(crate) async fn accept_linked(
         return Ok(saved);
     }
     store.check_profile_review(review.local.clone()).await?;
-    let replica = Replica::open(
-        paths.history(&review.selection.binding)?,
-        review.selection.binding.clone(),
-        paths.journal().await?,
-    )
-    .await?;
+    let history = paths.history(&review.selection.binding)?;
+    paths
+        .with_journal(async move |journal| {
+            let replica = Replica::open(history, review.selection.binding.clone(), journal).await?;
+            accept_opened(store, replica, review, links, control).await
+        })
+        .await
+}
+
+async fn accept_opened(
+    store: &Store,
+    replica: Replica,
+    review: Review,
+    links: links::Links,
+    control: &Control,
+) -> anyhow::Result<Snapshot> {
     let result = async {
         let state = replica.state().await?;
         complete(&state)?;

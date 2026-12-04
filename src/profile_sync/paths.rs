@@ -24,7 +24,25 @@ impl Paths {
         self.key = key;
         self
     }
+    /// Runs `body` with the upload journal and closes it afterwards, whatever
+    /// the result, so the next opener never meets a connection still closing.
+    pub async fn with_journal<T>(
+        &self,
+        body: impl AsyncFnOnce(super::journal::Journal) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        let journal = self.open_journal().await?;
+        let held = journal.clone();
+        let result = body(journal).await;
+        held.close()
+            .await
+            .context("Could not close the profile upload journal")?;
+        result
+    }
+    #[cfg(test)]
     pub async fn journal(&self) -> anyhow::Result<super::journal::Journal> {
+        self.open_journal().await
+    }
+    async fn open_journal(&self) -> anyhow::Result<super::journal::Journal> {
         let root = self.root.clone();
         let key = self.key.clone();
         tokio::task::spawn_blocking(move || {
@@ -99,6 +117,36 @@ pub(crate) fn protect(cache_parent: &Path, target: &Path) -> anyhow::Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn scoped_journal_is_closed_after_its_body_whether_it_succeeds_or_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::for_cache(&dir.path().join("cache.sqlite")).unwrap();
+        let log = paths.root.join("drive.sqlite-wal");
+        let failed = paths
+            .with_journal(async |journal| -> anyhow::Result<()> {
+                // A clone held by the body, as a replica holds one, is released with it.
+                let _replica_handle = journal.clone();
+                journal
+                    .prepare(crate::profile_sync::drive::tests::reserved())
+                    .await?;
+                assert!(log.exists());
+                anyhow::bail!("fixture failure")
+            })
+            .await;
+        assert_eq!(failed.unwrap_err().to_string(), "fixture failure");
+        // The last WAL connection removes its log as it closes.
+        assert!(!log.exists());
+        let kept = paths
+            .with_journal(async |journal| {
+                let upload = crate::profile_sync::drive::tests::reserved();
+                let saved = journal.load(&upload.binding, upload.remote.key).await?;
+                Ok(saved.is_some() && log.exists())
+            })
+            .await
+            .unwrap();
+        assert!(kept);
+        assert!(!log.exists());
+    }
     #[tokio::test]
     async fn cache_key_follows_profile_transport_history_and_discovery_restarts() {
         use shep_profile_core::{

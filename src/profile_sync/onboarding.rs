@@ -40,16 +40,20 @@ pub(crate) async fn join(
         automatic_candidate(discovery),
         "Choose and review a shared profile first."
     );
-    let mut review = super::join::prepare(
-        store,
-        session,
-        paths,
-        paths.journal().await?,
-        discovery,
-        &discovery.profiles()[0].cursor(),
-        control,
-    )
-    .await?;
+    let mut review = paths
+        .with_journal(async |journal| {
+            super::join::prepare(
+                store,
+                session,
+                paths,
+                journal,
+                discovery,
+                &discovery.profiles()[0].cursor(),
+                control,
+            )
+            .await
+        })
+        .await?;
     review.automatic = true;
     let (name, accounts, settings) = (review.name().to_owned(), review.accounts, review.settings);
     let snapshot = super::join::accept(store, paths, review, control).await?;

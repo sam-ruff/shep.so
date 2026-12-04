@@ -98,25 +98,16 @@ impl Engine {
         &self,
         action: Request,
         control: Control,
-        mut output: Output,
+        output: Output,
     ) -> anyhow::Result<Update> {
-        let request = action.id();
         if matches!(action, Request::AfterLogin(_)) {
             let snapshot = self.store.profile_enrollment().await?;
             if !sync::onboarding::eligible(&snapshot) {
                 return Ok(Update::Status(Arc::new(snapshot)));
             }
         }
-        #[cfg(feature = "test-support")]
-        let fixture = if self.demo {
-            std::env::args().find_map(|a| a.strip_prefix("--profile-drive-url=").map(str::to_owned))
-        } else {
-            None
-        };
-        #[cfg(not(feature = "test-support"))]
-        let fixture: Option<String> = None;
         anyhow::ensure!(
-            !self.demo || fixture.is_some(),
+            !self.demo || self.profile_fixture().is_some(),
             "Cloud profile sync is disabled in preview."
         );
         let local = self
@@ -125,6 +116,37 @@ impl Engine {
             .context("Profile sync needs a saved local workspace.")?;
         let paths = sync::paths::Paths::for_cache(&local.catalog.path(local.current))?
             .with_key(self.store.connection_key());
+        let scope = paths.clone();
+        scope
+            .with_journal(async move |journal| {
+                self.profile_work(action, control, output, paths, journal)
+                    .await
+            })
+            .await
+    }
+
+    #[cfg(feature = "test-support")]
+    fn profile_fixture(&self) -> Option<String> {
+        if !self.demo {
+            return None;
+        }
+        std::env::args().find_map(|a| a.strip_prefix("--profile-drive-url=").map(str::to_owned))
+    }
+
+    #[cfg(not(feature = "test-support"))]
+    fn profile_fixture(&self) -> Option<String> {
+        None
+    }
+
+    async fn profile_work(
+        &self,
+        action: Request,
+        control: Control,
+        mut output: Output,
+        paths: sync::paths::Paths,
+        journal: sync::journal::Journal,
+    ) -> anyhow::Result<Update> {
+        let request = action.id();
         if let Request::JoinAccept { review, links, .. } = &action {
             let saved = sync::join::accept_linked(
                 &self.store,
@@ -151,12 +173,9 @@ impl Engine {
                 .context("Choose a shared profile first.")?
                 .binding
                 .clone();
-            let mut replica = sync::replica::Replica::open(
-                paths.history(&binding)?,
-                binding,
-                paths.journal().await?,
-            )
-            .await?;
+            let mut replica =
+                sync::replica::Replica::open(paths.history(&binding)?, binding, journal.clone())
+                    .await?;
             let saved = matches!(action, Request::ResolveSetting { .. });
             let result = async {
                 control.check()?;
@@ -192,12 +211,9 @@ impl Engine {
                 .context("Choose a shared profile first.")?
                 .binding
                 .clone();
-            let mut replica = sync::replica::Replica::open(
-                paths.history(&binding)?,
-                binding,
-                paths.journal().await?,
-            )
-            .await?;
+            let mut replica =
+                sync::replica::Replica::open(paths.history(&binding)?, binding, journal.clone())
+                    .await?;
             let saved = matches!(action, Request::ResolveAccount { .. });
             let result = async {
                 control.check()?;
@@ -239,7 +255,6 @@ impl Engine {
                 saved,
             });
         }
-        let journal = paths.journal().await?;
         let _slot = control
             .read(async { Ok(self.provider_slots.acquire().await) })
             .await?;
@@ -256,7 +271,7 @@ impl Engine {
         let session = control
             .read(async {
                 #[cfg(feature = "test-support")]
-                if let Some(url) = fixture {
+                if let Some(url) = self.profile_fixture() {
                     return sync::drive::Session::fixture(&url, &preferences, namespace).await;
                 }
                 let _guard = self.google_connection_lock.read().await;
